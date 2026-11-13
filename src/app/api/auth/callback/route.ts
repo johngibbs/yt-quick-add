@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { exchangeCode, googleConfigured, YoutubeError } from "@/lib/google";
-import { requestOrigin } from "@/lib/origin";
+import { requestOrigin, safeCallbackUri } from "@/lib/origin";
 import { saveSession, sessionFromTokens, takeOauthPending } from "@/lib/session";
 
 function home(origin: string, auth?: string) {
@@ -28,13 +28,15 @@ export async function GET(request: Request) {
 
   const pending = await takeOauthPending(state);
   if (!pending) return home(origin, "mismatch");
+  const redirectUri = safeCallbackUri(pending.redirectUri, origin);
+  const returnOrigin = new URL(redirectUri).origin;
 
   try {
-    const tokens = await exchangeCode(code, `${origin}/api/auth/callback`, pending.verifier);
-    if (!tokens.refreshToken) return home(origin, "exchange");
+    const tokens = await exchangeCode(code, redirectUri, pending.verifier);
+    if (!tokens.refreshToken) return home(returnOrigin, "exchange");
     const session = await sessionFromTokens(tokens.accessToken, tokens.refreshToken, tokens.expiresAt);
     await saveSession(session);
-    return home(origin);
+    return home(returnOrigin);
   } catch (error) {
     if (error instanceof YoutubeError && (error.reason === "accessNotConfigured" || error.status === 403)) {
       return home(origin, "api");

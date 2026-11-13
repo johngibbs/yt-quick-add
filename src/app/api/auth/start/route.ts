@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { authorizationUrl, googleConfigured } from "@/lib/google";
-import { requestOrigin } from "@/lib/origin";
+import { callbackUri, requestOrigin } from "@/lib/origin";
 import { randomToken, sha256Base64Url } from "@/lib/seal";
 import { saveOauthPending } from "@/lib/session";
 
@@ -12,8 +12,8 @@ export async function GET(request: Request) {
 
   const state = randomToken(24);
   const verifier = randomToken(32);
-  await saveOauthPending({ state, verifier });
+  const redirectUri = callbackUri(origin);
+  await saveOauthPending({ state, verifier, redirectUri });
   const challenge = await sha256Base64Url(verifier);
-  const redirectUri = `${origin}/api/auth/callback`;
   return NextResponse.redirect(authorizationUrl(redirectUri, state, challenge));
 }

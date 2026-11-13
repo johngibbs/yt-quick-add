@@ -18,6 +18,7 @@ export type Session = {
 type OauthPending = {
   state: string;
   verifier: string;
+  redirectUri?: string;
 };
 
 function cookieOptions(maxAge: number) {

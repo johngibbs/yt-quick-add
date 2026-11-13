@@ -1,0 +1,59 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { requestOrigin, safeCallbackUri, sameOrigin } from "./origin";
+
+const VERCEL = "yt-quick-add-apps-grok-example.vercel.app";
+const APP = "https://yt-quick-add.apps.grok.bot";
+
+test("uses the public app host instead of the platform host", () => {
+  const request = new Request("https://internal.example/api/auth/start", {
+    headers: {
+      referer: `${APP}/`,
+      "x-forwarded-host": VERCEL,
+      "x-forwarded-proto": "https",
+      host: VERCEL,
+    },
+  });
+  assert.equal(requestOrigin(request), APP);
+});
+
+test("does not treat Google's referer as the app origin", () => {
+  const request = new Request(`https://${VERCEL}/api/auth/callback`, {
+    headers: {
+      referer: "https://accounts.google.com/",
+      "x-forwarded-host": VERCEL,
+      host: VERCEL,
+    },
+  });
+  assert.equal(requestOrigin(request), `https://${VERCEL}`);
+});
+
+test("keeps local development on http localhost", () => {
+  const request = new Request("http://127.0.0.1:4317/api/auth/start", {
+    headers: { host: "127.0.0.1:4317", referer: "http://127.0.0.1:4317/" },
+  });
+  assert.equal(requestOrigin(request), "http://127.0.0.1:4317");
+});
+
+test("accepts the public origin when the proxy host differs", () => {
+  const headers = {
+    origin: APP,
+    "x-forwarded-host": VERCEL,
+    host: VERCEL,
+  };
+  const request = new Request(`https://${VERCEL}/api/add`, { method: "POST", headers });
+  assert.equal(sameOrigin(request), true);
+  assert.equal(sameOrigin(new Request(`https://${VERCEL}/api/add`, { method: "POST", headers: { origin: "https://evil.example" } })), false);
+});
+
+test("reuses only a callback URI on the public app or localhost", () => {
+  assert.equal(safeCallbackUri(`${APP}/api/auth/callback`, `https://${VERCEL}`), `${APP}/api/auth/callback`);
+  assert.equal(
+    safeCallbackUri("https://accounts.google.com/api/auth/callback", `https://${VERCEL}`),
+    `https://${VERCEL}/api/auth/callback`,
+  );
+  assert.equal(
+    safeCallbackUri("http://127.0.0.1:4317/api/auth/callback", "http://127.0.0.1:4317"),
+    "http://127.0.0.1:4317/api/auth/callback",
+  );
+});

@@ -727,7 +727,10 @@ function SetupPanel({
           On the OAuth consent screen, leave the app in Testing and add the Google account that owns the playlists as
           a test user.
         </li>
-        <li>Create a Web application OAuth client and add this redirect URI exactly:</li>
+        <li>
+          Create a Web application OAuth client and add this redirect URI exactly. Use this address, not a
+          vercel.app address from a Google error page.
+        </li>
       </ol>
       <div className="flex gap-2">
         <Input readOnly value={redirectUri} className="h-11 text-base md:text-sm" aria-label="Redirect URI" />
