@@ -119,6 +119,7 @@ export function FanoutApp() {
   const [channelTitle, setChannelTitle] = useState<string | null>(null);
   const [playlists, setPlaylists] = useState<Playlist[]>([]);
   const [listError, setListError] = useState<string | null>(null);
+  const [listTruncated, setListTruncated] = useState(false);
   const boot = useSyncExternalStore(subscribeBoot, readBoot, () => EMPTY_BOOT);
   const [authDismissed, setAuthDismissed] = useState(false);
   const authMessage = authDismissed ? null : boot.authMessage;
@@ -159,6 +160,7 @@ export function FanoutApp() {
     setStatus(payload.status ?? "sample");
     setChannelTitle(payload.channelTitle ?? null);
     setPlaylists(Array.isArray(payload.playlists) ? payload.playlists : []);
+    setListTruncated(payload.truncated === true);
   }
 
   useEffect(() => {
@@ -179,6 +181,7 @@ export function FanoutApp() {
         setStatus(payload?.status ?? "sample");
         setChannelTitle(payload?.channelTitle ?? null);
         setPlaylists(Array.isArray(payload?.playlists) ? payload.playlists : []);
+        setListTruncated(payload?.truncated === true);
       })
       .catch(() => {
         if (!controller.signal.aborted) setListError("Couldn't load playlists.");
@@ -554,6 +557,11 @@ export function FanoutApp() {
               </Button>
             </div>
           </div>
+          {listTruncated ? (
+            <p className="text-sm text-muted-foreground">
+              Showing the first {playlists.length.toLocaleString()} playlists YouTube returned.
+            </p>
+          ) : null}
           {hiddenSelected > 0 ? (
             <p className="text-sm text-muted-foreground">
               {hiddenSelected} selected {hiddenSelected === 1 ? "playlist is" : "playlists are"} hidden by this filter.

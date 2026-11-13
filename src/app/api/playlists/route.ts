@@ -25,11 +25,12 @@ export async function GET() {
   }
 
   try {
-    const playlists = await listPlaylists(session.accessToken);
+    const { playlists, truncated } = await listPlaylists(session.accessToken);
     return Response.json({
       status: "connected",
       sample: false,
       channelTitle: session.channelTitle,
+      truncated,
       playlists,
     });
   } catch (error) {

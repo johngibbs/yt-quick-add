@@ -198,12 +198,16 @@ export async function fetchChannel(token: string): Promise<{ id: string; title: 
   };
 }
 
-export async function listPlaylists(token: string): Promise<Playlist[]> {
-  const playlists: Playlist[] = [];
-  let pageToken = "";
-  const seen = new Set<string>();
+const MAX_PLAYLIST_PAGES = 100;
 
-  for (let page = 0; page < 30; page += 1) {
+export async function listPlaylists(token: string): Promise<{ playlists: Playlist[]; truncated: boolean }> {
+  const playlists: Playlist[] = [];
+  const seenIds = new Set<string>();
+  let pageToken = "";
+  const seenPages = new Set<string>();
+  let truncated = false;
+
+  for (let page = 0; page < MAX_PLAYLIST_PAGES; page += 1) {
     const params = new URLSearchParams({
       part: "snippet,contentDetails,status",
       mine: "true",
@@ -222,6 +226,8 @@ export async function listPlaylists(token: string): Promise<Playlist[]> {
           status?: { privacyStatus?: unknown };
         };
         if (typeof record.id !== "string" || typeof record.snippet?.title !== "string") continue;
+        if (seenIds.has(record.id)) continue;
+        seenIds.add(record.id);
         playlists.push({
           id: record.id,
           title: record.snippet.title.slice(0, 300),
@@ -232,12 +238,16 @@ export async function listPlaylists(token: string): Promise<Playlist[]> {
       }
     }
     const next = (payload as { nextPageToken?: unknown }).nextPageToken;
-    if (typeof next !== "string" || seen.has(next)) break;
-    seen.add(next);
+    if (typeof next !== "string" || next.length === 0 || seenPages.has(next)) break;
+    if (page === MAX_PLAYLIST_PAGES - 1) {
+      truncated = true;
+      break;
+    }
+    seenPages.add(next);
     pageToken = next;
   }
 
-  return playlists;
+  return { playlists, truncated };
 }
 
 export async function fetchVideo(token: string, videoId: string): Promise<VideoDetails | null> {
