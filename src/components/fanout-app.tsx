@@ -558,9 +558,9 @@ export function FanoutApp() {
             </div>
           </div>
           {listTruncated ? (
-            <p className="text-sm text-muted-foreground">
-              Showing the first {playlists.length.toLocaleString()} playlists YouTube returned.
-            </p>
+            <Notice tone="warn">
+              {`Some playlists are not listed. Showing ${playlists.length.toLocaleString()}, and YouTube still had more. This app stops after 5,000.`}
+            </Notice>
           ) : null}
           {hiddenSelected > 0 ? (
             <p className="text-sm text-muted-foreground">
