@@ -28,6 +28,23 @@ export function filterPlaylists(
   });
 }
 
+export function pinSelected(
+  playlists: Playlist[],
+  matches: Playlist[],
+  selectedIds: Iterable<string>,
+): Playlist[] {
+  const byId = new Map(playlists.map((playlist) => [playlist.id, playlist]));
+  const pinned: Playlist[] = [];
+  const pinnedIds = new Set<string>();
+  for (const id of selectedIds) {
+    const playlist = byId.get(id);
+    if (!playlist || pinnedIds.has(id)) continue;
+    pinned.push(playlist);
+    pinnedIds.add(id);
+  }
+  return [...pinned, ...matches.filter((playlist) => !pinnedIds.has(playlist.id))];
+}
+
 export function sortPlaylists(playlists: Playlist[], recentIds: string[]): Playlist[] {
   const rank = new Map(recentIds.map((id, index) => [id, index]));
   return [...playlists].sort((a, b) => {

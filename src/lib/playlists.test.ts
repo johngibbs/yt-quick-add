@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { classifyPlaylistId, filterPlaylists, sortPlaylists, type Playlist } from "./playlists";
+import { classifyPlaylistId, filterPlaylists, pinSelected, sortPlaylists, type Playlist } from "./playlists";
 
 const playlists: Playlist[] = [
   { id: "a", title: "Late night jazz", description: "", privacy: "public", itemCount: 12 },
@@ -32,6 +32,18 @@ test("filters by privacy and sorts recent playlists first", () => {
   assert.deepEqual(
     sortPlaylists(playlists, ["d", "a"]).map((playlist) => playlist.id),
     ["d", "a", "c", "b"],
+  );
+});
+
+test("keeps selected playlists ahead of the current search", () => {
+  const matches = sortPlaylists(filterPlaylists(playlists, "cook", "all"), []);
+  assert.deepEqual(
+    pinSelected(playlists, matches, ["c", "b"]).map((playlist) => playlist.id),
+    ["c", "b", "d"],
+  );
+  assert.deepEqual(
+    pinSelected(playlists, matches, ["missing"]).map((playlist) => playlist.id),
+    ["d", "b"],
   );
 });
 

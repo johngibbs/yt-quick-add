@@ -7,7 +7,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
-import { filterPlaylists, sortPlaylists, type Playlist, type Privacy, type PrivacyFilter } from "@/lib/playlists";
+import { filterPlaylists, pinSelected, sortPlaylists, type Playlist, type Privacy, type PrivacyFilter } from "@/lib/playlists";
 import { clearPlaylistCache, readPlaylistCache, writePlaylistCache, type PlaylistCache } from "@/lib/playlist-cache";
 import { watchUrl } from "@/lib/video-id";
 import { cn } from "cn";
@@ -315,12 +315,14 @@ export function FanoutApp() {
     setVideo(payload.video);
   }
 
-  const filtered = useMemo(
+  const matches = useMemo(
     () => sortPlaylists(filterPlaylists(playlists, query, privacy), recent),
     [playlists, query, privacy, recent],
   );
-  const filteredIds = useMemo(() => new Set(filtered.map((playlist) => playlist.id)), [filtered]);
-  const hiddenSelected = [...selected].filter((id) => !filteredIds.has(id)).length;
+  const visible = useMemo(
+    () => pinSelected(playlists, matches, selected),
+    [playlists, matches, selected],
+  );
   const titles = useMemo(() => new Map(playlists.map((playlist) => [playlist.id, playlist.title])), [playlists]);
 
   function toggle(id: string) {
@@ -336,7 +338,7 @@ export function FanoutApp() {
   function selectShown() {
     setSelectedOverride((current) => {
       const next = new Set(current ?? selected);
-      for (const playlist of filtered) next.add(playlist.id);
+      for (const playlist of matches) next.add(playlist.id);
       return next;
     });
   }
@@ -582,10 +584,10 @@ export function FanoutApp() {
             <p className="text-muted-foreground" aria-live="polite">
               {status === "loading"
                 ? "Loading playlists…"
-                : `${filtered.length} shown · ${selected.size} selected`}
+                : `${visible.length} shown · ${selected.size} selected`}
             </p>
             <div className="flex gap-2">
-              <Button type="button" variant="ghost" size="sm" className="h-9" onClick={selectShown} disabled={filtered.length === 0}>
+              <Button type="button" variant="ghost" size="sm" className="h-9" onClick={selectShown} disabled={matches.length === 0}>
                 Select shown
               </Button>
               <Button
@@ -621,11 +623,6 @@ export function FanoutApp() {
               {`Some playlists are not listed. Showing ${playlists.length.toLocaleString()}, and YouTube still had more. This app stops after 5,000.`}
             </Notice>
           ) : null}
-          {hiddenSelected > 0 ? (
-            <p className="text-sm text-muted-foreground">
-              {hiddenSelected} selected {hiddenSelected === 1 ? "playlist is" : "playlists are"} hidden by this filter.
-            </p>
-          ) : null}
         </div>
 
         {results ? (
@@ -652,7 +649,7 @@ export function FanoutApp() {
               body="Only playlists that already exist on the channel you sign in with show up here."
             />
           ) : null}
-          {status !== "loading" && status !== "signed_out" && !listError && filtered.length === 0 ? (
+          {status !== "loading" && status !== "signed_out" && !listError && visible.length === 0 ? (
             <EmptyState
               title={playlists.length === 0 ? "No playlists on this channel yet" : "No playlists match"}
               body={
@@ -666,7 +663,7 @@ export function FanoutApp() {
           ) : null}
           <ul className="divide-y divide-border">
             {status !== "loading" && !listError
-              ? filtered.map((playlist) => {
+              ? visible.map((playlist) => {
                   const checked = selected.has(playlist.id);
                   const isRecent = recent.includes(playlist.id);
                   return (
