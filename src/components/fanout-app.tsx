@@ -1,0 +1,907 @@
+"use client";
+
+import Image from "next/image";
+import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
+import { Check, ClipboardPaste, ExternalLink, Moon, RefreshCw, Search, Sun } from "lucide-react";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { Checkbox } from "@/components/ui/checkbox";
+import { Input } from "@/components/ui/input";
+import { filterPlaylists, sortPlaylists, type Playlist, type Privacy, type PrivacyFilter } from "@/lib/playlists";
+import { watchUrl } from "@/lib/video-id";
+import { cn } from "cn";
+
+type Status = "loading" | "sample" | "signed_out" | "connected";
+
+type Video = {
+  id: string;
+  title: string;
+  channel: string;
+  thumbnail: string;
+  duration: string | null;
+  partial: boolean;
+};
+
+type Result = {
+  playlistId: string;
+  status: "added" | "already" | "failed" | "sample";
+  message: string;
+};
+
+const AUTH_MESSAGES: Record<string, string> = {
+  denied: "Google sign-in was cancelled.",
+  mismatch: "That sign-in expired. Connect YouTube again.",
+  exchange: "Google didn't finish signing you in. Check the OAuth client and the redirect URI below, then try again.",
+  api: "YouTube refused the connection. Enable YouTube Data API v3 on the Google Cloud project, and if the consent screen is in Testing, add your Google account as a test user.",
+  unconfigured: "YouTube sign-in isn't turned on yet. The steps are below.",
+};
+
+const PRIVACY_FILTERS: { id: PrivacyFilter; label: string }[] = [
+  { id: "all", label: "All" },
+  { id: "public", label: "Public" },
+  { id: "unlisted", label: "Unlisted" },
+  { id: "private", label: "Private" },
+];
+
+const RECENT_KEY = "fanout-recent";
+const DRAFT_URL_KEY = "fanout-draft-url";
+const DRAFT_SELECTION_KEY = "fanout-draft-selection";
+const MAX_PLAYLISTS = 20;
+
+function readRecent(): string[] {
+  try {
+    const parsed = JSON.parse(localStorage.getItem(RECENT_KEY) ?? "[]");
+    return Array.isArray(parsed) ? parsed.filter((id) => typeof id === "string").slice(0, 12) : [];
+  } catch {
+    return [];
+  }
+}
+
+type Boot = {
+  authMessage: string | null;
+  url: string;
+  recent: string[];
+  redirectUri: string;
+  dark: boolean;
+  selected: string[];
+  setupOpen: boolean;
+};
+
+const EMPTY_BOOT: Boot = {
+  authMessage: null,
+  url: "",
+  recent: [],
+  redirectUri: "",
+  dark: false,
+  selected: [],
+  setupOpen: false,
+};
+
+let bootCache: Boot | null = null;
+
+function readBoot(): Boot {
+  if (bootCache) return bootCache;
+  const params = new URLSearchParams(window.location.search);
+  const auth = params.get("auth");
+  const authMessage = auth && AUTH_MESSAGES[auth] ? AUTH_MESSAGES[auth] : null;
+  const shared = params.get("url") ?? params.get("v") ?? "";
+  let selected: string[] = [];
+  try {
+    const parsed = JSON.parse(sessionStorage.getItem(DRAFT_SELECTION_KEY) ?? "[]");
+    if (Array.isArray(parsed)) selected = parsed.filter((id) => typeof id === "string");
+  } catch {
+    selected = [];
+  }
+  bootCache = {
+    authMessage,
+    url: shared || sessionStorage.getItem(DRAFT_URL_KEY) || "",
+    recent: readRecent(),
+    redirectUri: `${window.location.origin}/api/auth/callback`,
+    dark: document.documentElement.classList.contains("dark"),
+    selected,
+    setupOpen: Boolean(authMessage),
+  };
+  return bootCache;
+}
+
+function subscribeBoot() {
+  return () => {};
+}
+
+function privacyLabel(privacy: Privacy): string {
+  if (privacy === "public") return "Public";
+  if (privacy === "unlisted") return "Unlisted";
+  return "Private";
+}
+
+export function FanoutApp() {
+  const [status, setStatus] = useState<Status>("loading");
+  const [channelTitle, setChannelTitle] = useState<string | null>(null);
+  const [playlists, setPlaylists] = useState<Playlist[]>([]);
+  const [listError, setListError] = useState<string | null>(null);
+  const boot = useSyncExternalStore(subscribeBoot, readBoot, () => EMPTY_BOOT);
+  const [authDismissed, setAuthDismissed] = useState(false);
+  const authMessage = authDismissed ? null : boot.authMessage;
+  const [query, setQuery] = useState("");
+  const [privacy, setPrivacy] = useState<PrivacyFilter>("all");
+  const bootSelected = useMemo(() => new Set(boot.selected), [boot.selected]);
+  const [selectedOverride, setSelectedOverride] = useState<Set<string> | null>(null);
+  const selected = selectedOverride ?? bootSelected;
+  const [recentOverride, setRecentOverride] = useState<string[] | null>(null);
+  const recent = recentOverride ?? boot.recent;
+  const [urlOverride, setUrlOverride] = useState<string | null>(null);
+  const url = urlOverride ?? boot.url;
+  const [video, setVideo] = useState<Video | null>(null);
+  const [videoError, setVideoError] = useState<string | null>(null);
+  const [videoLoading, setVideoLoading] = useState(false);
+  const [adding, setAdding] = useState(false);
+  const [results, setResults] = useState<Result[] | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
+  const [setupOverride, setSetupOverride] = useState<boolean | null>(null);
+  const setupOpen = setupOverride ?? boot.setupOpen;
+  const redirectUri = boot.redirectUri;
+  const [themeOverride, setThemeOverride] = useState<boolean | null>(null);
+  const dark = themeOverride ?? boot.dark;
+  const [copied, setCopied] = useState(false);
+
+  async function loadPlaylists() {
+    setListError(null);
+    const response = await fetch("/api/playlists", { cache: "no-store" });
+    const payload = await response.json().catch(() => null);
+    if (!response.ok) {
+      setListError(payload?.error ?? "Couldn't load playlists.");
+      if (response.status === 401) {
+        setStatus("signed_out");
+        setPlaylists([]);
+      }
+      return;
+    }
+    setStatus(payload.status ?? "sample");
+    setChannelTitle(payload.channelTitle ?? null);
+    setPlaylists(Array.isArray(payload.playlists) ? payload.playlists : []);
+  }
+
+  useEffect(() => {
+    const controller = new AbortController();
+    void fetch("/api/playlists", { cache: "no-store", signal: controller.signal })
+      .then(async (response) => {
+        const payload = await response.json().catch(() => null);
+        if (controller.signal.aborted) return;
+        if (!response.ok) {
+          setListError(payload?.error ?? "Couldn't load playlists.");
+          if (response.status === 401) {
+            setStatus("signed_out");
+            setPlaylists([]);
+          }
+          return;
+        }
+        setListError(null);
+        setStatus(payload?.status ?? "sample");
+        setChannelTitle(payload?.channelTitle ?? null);
+        setPlaylists(Array.isArray(payload?.playlists) ? payload.playlists : []);
+      })
+      .catch(() => {
+        if (!controller.signal.aborted) setListError("Couldn't load playlists.");
+      });
+    return () => controller.abort();
+  }, []);
+
+  useEffect(() => {
+    const lookup = boot.url.trim();
+    if (!lookup) return;
+    const controller = new AbortController();
+    void fetch(`/api/video?url=${encodeURIComponent(lookup)}`, {
+      cache: "no-store",
+      signal: controller.signal,
+    })
+      .then(async (response) => {
+        const payload = await response.json().catch(() => null);
+        if (controller.signal.aborted) return;
+        setVideoLoading(false);
+        if (!response.ok) {
+          setVideo(null);
+          setVideoError(payload?.error ?? "Couldn't read that link.");
+          return;
+        }
+        setVideoError(null);
+        setVideo(payload.video);
+      })
+      .catch(() => {
+        if (!controller.signal.aborted) {
+          setVideoLoading(false);
+          setVideoError("Couldn't read that link.");
+        }
+      });
+    return () => controller.abort();
+  }, [boot.url]);
+
+  useEffect(() => {
+    function onKey(event: KeyboardEvent) {
+      const target = event.target;
+      const typing =
+        target instanceof HTMLElement &&
+        (target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.isContentEditable);
+      if (event.key === "/" && !typing) {
+        event.preventDefault();
+        document.getElementById("playlist-filter")?.focus();
+      }
+    }
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
+
+  useEffect(() => {
+    if (!boot.redirectUri) return;
+    sessionStorage.setItem(DRAFT_URL_KEY, url);
+  }, [url, boot.redirectUri]);
+
+  useEffect(() => {
+    if (!boot.redirectUri) return;
+    sessionStorage.setItem(DRAFT_SELECTION_KEY, JSON.stringify([...selected]));
+  }, [selected, boot.redirectUri]);
+
+  async function resolveVideo(value: string) {
+    const trimmed = value.trim();
+    if (!trimmed) {
+      setVideo(null);
+      setVideoError(null);
+      return;
+    }
+    setVideoLoading(true);
+    setVideoError(null);
+    const response = await fetch(`/api/video?url=${encodeURIComponent(trimmed)}`, { cache: "no-store" });
+    const payload = await response.json().catch(() => null);
+    setVideoLoading(false);
+    if (!response.ok) {
+      setVideo(null);
+      setVideoError(payload?.error ?? "Couldn't read that link.");
+      return;
+    }
+    setVideo(payload.video);
+  }
+
+  const filtered = useMemo(
+    () => sortPlaylists(filterPlaylists(playlists, query, privacy), recent),
+    [playlists, query, privacy, recent],
+  );
+  const filteredIds = useMemo(() => new Set(filtered.map((playlist) => playlist.id)), [filtered]);
+  const hiddenSelected = [...selected].filter((id) => !filteredIds.has(id)).length;
+  const titles = useMemo(() => new Map(playlists.map((playlist) => [playlist.id, playlist.title])), [playlists]);
+
+  function toggle(id: string) {
+    setSelectedOverride((current) => {
+      const next = new Set(current ?? selected);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+    setResults(null);
+  }
+
+  function selectShown() {
+    setSelectedOverride((current) => {
+      const next = new Set(current ?? selected);
+      for (const playlist of filtered) next.add(playlist.id);
+      return next;
+    });
+  }
+
+  function remember(ids: string[]) {
+    const next = [...ids, ...readRecent().filter((id) => !ids.includes(id))].slice(0, 12);
+    localStorage.setItem(RECENT_KEY, JSON.stringify(next));
+    setRecentOverride(next);
+  }
+
+  async function addToPlaylists() {
+    if (!video || selected.size === 0 || adding) return;
+    setAdding(true);
+    setActionError(null);
+    setResults(null);
+    const playlistIds = [...selected];
+    const response = await fetch("/api/add", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ url: video.id, playlistIds }),
+    });
+    const payload = await response.json().catch(() => null);
+    setAdding(false);
+    if (!response.ok) {
+      setActionError(payload?.error ?? "Couldn't add that video.");
+      if (response.status === 401) {
+        setStatus("signed_out");
+        setPlaylists([]);
+        setSetupOverride(true);
+      }
+      return;
+    }
+    const nextResults: Result[] = Array.isArray(payload.results) ? payload.results : [];
+    setResults(nextResults);
+    const succeeded = nextResults.filter((result) => result.status === "added").map((result) => result.playlistId);
+    if (succeeded.length > 0) remember(succeeded);
+  }
+
+  async function signOut() {
+    await fetch("/api/auth/logout", { method: "POST" });
+    setSelectedOverride(new Set());
+    setResults(null);
+    await loadPlaylists();
+  }
+
+  function toggleTheme() {
+    const next = !dark;
+    setThemeOverride(next);
+    document.documentElement.classList.toggle("dark", next);
+    localStorage.setItem("fanout-theme", next ? "dark" : "light");
+  }
+
+  async function copyRedirect() {
+    try {
+      await navigator.clipboard.writeText(redirectUri);
+      setCopied(true);
+      window.setTimeout(() => setCopied(false), 1600);
+    } catch {
+      setCopied(false);
+    }
+  }
+
+  const tooMany = selected.size > MAX_PLAYLISTS;
+  const canAdd = Boolean(video) && selected.size > 0 && !tooMany && !adding && status !== "loading";
+
+  return (
+    <div className="mx-auto flex min-h-dvh w-full max-w-6xl flex-col lg:h-dvh lg:flex-row lg:overflow-hidden">
+      <aside className="flex flex-col border-b bg-card lg:h-dvh lg:w-[390px] lg:shrink-0 lg:overflow-hidden lg:border-r lg:border-b-0">
+        <div className="flex flex-col gap-5 px-4 py-4 lg:min-h-0 lg:flex-1 lg:overflow-y-auto lg:px-6 lg:py-6">
+        <header className="flex items-start justify-between gap-3">
+          <div>
+            <p className="text-xs font-medium tracking-[0.16em] text-muted-foreground uppercase">YouTube playlists</p>
+            <h1 className="font-display text-4xl leading-none tracking-tight">Fanout</h1>
+            <p className="mt-2 max-w-xs text-sm text-muted-foreground">
+              Paste a video, pick the playlists you already made, and add it to all of them.
+            </p>
+          </div>
+          <Button
+            type="button"
+            variant="outline"
+            size="icon"
+            className="size-10 shrink-0"
+            aria-label={dark ? "Use light theme" : "Use dark theme"}
+            onClick={toggleTheme}
+          >
+            {dark ? <Sun /> : <Moon />}
+          </Button>
+        </header>
+
+        <AccountBar
+          status={status}
+          channelTitle={channelTitle}
+          onSignOut={() => void signOut()}
+          onSetup={() => setSetupOverride(true)}
+        />
+
+        {authMessage ? (
+          <Notice tone="warn" onDismiss={() => setAuthDismissed(true)}>
+            {authMessage}
+          </Notice>
+        ) : null}
+
+        {status === "sample" ? (
+          <Notice>
+            These are sample playlists so you can try the flow. Nothing is added to YouTube until you connect your
+            account.
+          </Notice>
+        ) : null}
+
+        {setupOpen && status !== "loading" ? (
+          <SetupPanel
+            status={status}
+            redirectUri={redirectUri}
+            copied={copied}
+            onCopy={() => void copyRedirect()}
+            onClose={() => setSetupOverride(false)}
+          />
+        ) : null}
+
+        <div className="space-y-2">
+          <label htmlFor="video-url" className="text-sm font-medium">
+            Video link
+          </label>
+          <div className="flex gap-2">
+            <Input
+              id="video-url"
+              value={url}
+              placeholder="https://youtu.be/…"
+              autoCapitalize="off"
+              autoCorrect="off"
+              spellCheck={false}
+              enterKeyHint="go"
+              className="h-12 text-base md:text-base"
+              onChange={(event) => {
+                setUrlOverride(event.target.value);
+                setVideoError(null);
+              }}
+              onPaste={(event) => {
+                const text = event.clipboardData.getData("text");
+                if (!text.trim()) return;
+                event.preventDefault();
+                setUrlOverride(text);
+                void resolveVideo(text);
+              }}
+              onKeyDown={(event) => {
+                if (event.key === "Enter") {
+                  event.preventDefault();
+                  void resolveVideo(url);
+                }
+              }}
+              onBlur={() => {
+                if (url.trim()) void resolveVideo(url);
+              }}
+            />
+            <Button
+              type="button"
+              variant="outline"
+              className="h-12 shrink-0 px-3"
+              onClick={async () => {
+                try {
+                  const text = await navigator.clipboard.readText();
+                  setUrlOverride(text);
+                  await resolveVideo(text);
+                } catch {
+                  setVideoError("Clipboard is blocked. Tap the field and paste the link.");
+                }
+              }}
+            >
+              <ClipboardPaste />
+              Paste
+            </Button>
+          </div>
+          {videoLoading ? <p className="text-sm text-muted-foreground">Looking up that video…</p> : null}
+          {videoError ? <p className="text-sm text-destructive">{videoError}</p> : null}
+          {video ? <VideoCard video={video} /> : null}
+        </div>
+
+        </div>
+        <div className="hidden border-t px-6 py-4 lg:block">
+          <AddControls
+            canAdd={canAdd}
+            adding={adding}
+            count={selected.size}
+            tooMany={tooMany}
+            sample={status === "sample"}
+            error={actionError}
+            onAdd={() => void addToPlaylists()}
+          />
+        </div>
+      </aside>
+
+      <section className="flex min-h-[70dvh] flex-1 flex-col lg:min-h-0">
+        <div className="sticky top-0 z-10 space-y-3 border-b bg-background/95 px-4 py-3 backdrop-blur lg:static">
+          <div className="relative">
+            <Search className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-muted-foreground" />
+            <Input
+              id="playlist-filter"
+              value={query}
+              aria-label="Filter by playlist name"
+              placeholder="Filter by playlist name"
+              autoCapitalize="off"
+              autoCorrect="off"
+              spellCheck={false}
+              className="h-12 pr-16 pl-9 text-base md:text-base"
+              onChange={(event) => setQuery(event.target.value)}
+            />
+            {query ? (
+              <button
+                type="button"
+                aria-label="Clear filter"
+                className="absolute top-1/2 right-3 -translate-y-1/2 text-sm text-muted-foreground"
+                onClick={() => setQuery("")}
+              >
+                Clear
+              </button>
+            ) : (
+              <kbd className="pointer-events-none absolute top-1/2 right-3 hidden -translate-y-1/2 rounded border bg-muted px-1.5 text-xs text-muted-foreground lg:inline">
+                /
+              </kbd>
+            )}
+          </div>
+          <div className="flex gap-2 overflow-x-auto">
+            {PRIVACY_FILTERS.map((filter) => (
+              <Button
+                key={filter.id}
+                type="button"
+                size="sm"
+                variant={privacy === filter.id ? "default" : "outline"}
+                className="h-9 rounded-full px-3"
+                aria-pressed={privacy === filter.id}
+                onClick={() => setPrivacy(filter.id)}
+              >
+                {filter.label}
+              </Button>
+            ))}
+          </div>
+          <div className="flex flex-wrap items-center justify-between gap-2 text-sm">
+            <p className="text-muted-foreground" aria-live="polite">
+              {status === "loading"
+                ? "Loading playlists…"
+                : `${filtered.length} shown · ${selected.size} selected`}
+            </p>
+            <div className="flex gap-2">
+              <Button type="button" variant="ghost" size="sm" className="h-9" onClick={selectShown} disabled={filtered.length === 0}>
+                Select shown
+              </Button>
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                className="h-9"
+                aria-label="Clear selection"
+                onClick={() => setSelectedOverride(new Set())}
+                disabled={selected.size === 0}
+              >
+                Clear
+              </Button>
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon"
+                className="size-9"
+                aria-label="Refresh playlists"
+                onClick={() => void loadPlaylists()}
+              >
+                <RefreshCw />
+              </Button>
+            </div>
+          </div>
+          {hiddenSelected > 0 ? (
+            <p className="text-sm text-muted-foreground">
+              {hiddenSelected} selected {hiddenSelected === 1 ? "playlist is" : "playlists are"} hidden by this filter.
+            </p>
+          ) : null}
+        </div>
+
+        {results ? (
+          <Results
+            results={results}
+            titles={titles}
+            onDismiss={() => setResults(null)}
+          />
+        ) : null}
+
+        <div className="flex-1 px-2 pb-28 lg:overflow-y-auto lg:pb-4">
+          {status === "loading" ? <SkeletonRows /> : null}
+          {listError ? (
+            <div className="px-2 py-8">
+              <Notice tone="warn">{listError}</Notice>
+              <Button type="button" className="mt-3 h-11" variant="outline" onClick={() => void loadPlaylists()}>
+                Try again
+              </Button>
+            </div>
+          ) : null}
+          {status === "signed_out" ? (
+            <EmptyState
+              title="Connect YouTube to see your playlists"
+              body="Fanout only lists playlists that already exist on the channel you sign in with."
+            />
+          ) : null}
+          {status !== "loading" && status !== "signed_out" && !listError && filtered.length === 0 ? (
+            <EmptyState
+              title={playlists.length === 0 ? "No playlists on this channel yet" : "No playlists match"}
+              body={
+                playlists.length === 0
+                  ? "Create them on YouTube, then refresh this list."
+                  : query.trim()
+                    ? `Nothing in the list is named “${query.trim()}”.`
+                    : "No playlists with that privacy."
+              }
+            />
+          ) : null}
+          <ul className="divide-y divide-border">
+            {status !== "loading" && !listError
+              ? filtered.map((playlist) => {
+                  const checked = selected.has(playlist.id);
+                  const isRecent = recent.includes(playlist.id);
+                  return (
+                    <li key={playlist.id} className="[content-visibility:auto] [contain-intrinsic-size:auto_4.5rem]">
+                      <label
+                        className={cn(
+                          "flex min-h-16 cursor-pointer items-center gap-3 rounded-lg px-2 py-2.5",
+                          checked && "bg-primary/10",
+                        )}
+                      >
+                        <Checkbox
+                          checked={checked}
+                          onCheckedChange={() => toggle(playlist.id)}
+                          className="size-5"
+                          aria-label={playlist.title}
+                        />
+                        <span className="min-w-0 flex-1">
+                          <span className="block truncate text-base font-medium">{playlist.title}</span>
+                          <span className="mt-0.5 flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+                            <Badge variant="outline" className="h-5 px-1.5 font-normal">
+                              {privacyLabel(playlist.privacy)}
+                            </Badge>
+                            <span>
+                              {playlist.itemCount} {playlist.itemCount === 1 ? "video" : "videos"}
+                            </span>
+                            {isRecent ? <span>Recent</span> : null}
+                          </span>
+                        </span>
+                      </label>
+                    </li>
+                  );
+                })
+              : null}
+          </ul>
+        </div>
+
+        <div className="sticky bottom-0 z-10 border-t bg-background/95 px-4 py-3 backdrop-blur pb-[max(0.75rem,env(safe-area-inset-bottom))] lg:hidden">
+          <AddControls
+            canAdd={canAdd}
+            adding={adding}
+            count={selected.size}
+            tooMany={tooMany}
+            sample={status === "sample"}
+            error={actionError}
+            onAdd={() => void addToPlaylists()}
+          />
+        </div>
+      </section>
+    </div>
+  );
+}
+
+function AccountBar({
+  status,
+  channelTitle,
+  onSignOut,
+  onSetup,
+}: {
+  status: Status;
+  channelTitle: string | null;
+  onSignOut: () => void;
+  onSetup: () => void;
+}) {
+  if (status === "loading") {
+    return <p className="text-sm text-muted-foreground">Checking YouTube…</p>;
+  }
+  if (status === "connected") {
+    return (
+      <div className="flex items-center justify-between gap-3 rounded-xl border bg-background px-3 py-2">
+        <p className="min-w-0 truncate text-sm">
+          <span className="text-muted-foreground">Channel · </span>
+          {channelTitle || "YouTube"}
+        </p>
+        <Button type="button" variant="ghost" size="sm" className="h-9" onClick={onSignOut}>
+          Sign out
+        </Button>
+      </div>
+    );
+  }
+  if (status === "signed_out") {
+    return (
+      <div className="space-y-2">
+        <Button nativeButton={false} render={<a href="/api/auth/start" />} className="h-12 w-full text-base">
+          Connect YouTube
+        </Button>
+        <Button type="button" variant="ghost" className="h-10 w-full" onClick={onSetup}>
+          Redirect URI and checklist
+        </Button>
+      </div>
+    );
+  }
+  return (
+    <Button type="button" variant="outline" className="h-12 w-full text-base" onClick={onSetup}>
+      Set up YouTube sign-in
+    </Button>
+  );
+}
+
+function SetupPanel({
+  status,
+  redirectUri,
+  copied,
+  onCopy,
+  onClose,
+}: {
+  status: Status;
+  redirectUri: string;
+  copied: boolean;
+  onCopy: () => void;
+  onClose?: () => void;
+}) {
+  return (
+    <div className="space-y-3 rounded-xl border bg-background p-3 text-sm">
+      <div className="flex items-start justify-between gap-3">
+        <p className="font-medium">Connect the YouTube account that owns your playlists</p>
+        {onClose ? (
+          <button type="button" className="text-muted-foreground" onClick={onClose}>
+            Hide
+          </button>
+        ) : null}
+      </div>
+      <ol className="list-decimal space-y-2 pl-4 text-muted-foreground">
+        <li>In Google Cloud Console, enable YouTube Data API v3 for a project.</li>
+        <li>
+          On the OAuth consent screen, leave the app in Testing and add the Google account that owns the playlists as
+          a test user.
+        </li>
+        <li>Create a Web application OAuth client and add this redirect URI exactly:</li>
+      </ol>
+      <div className="flex gap-2">
+        <Input readOnly value={redirectUri} className="h-11 text-base md:text-sm" aria-label="Redirect URI" />
+        <Button type="button" variant="outline" className="h-11 shrink-0" onClick={onCopy}>
+          {copied ? "Copied" : "Copy"}
+        </Button>
+      </div>
+      <p className="text-muted-foreground">
+        {status === "signed_out"
+          ? "Sign-in is ready. Use Connect YouTube and pick the right Google account."
+          : "After the client ID and secret are saved for this app, refresh and use Connect YouTube."}
+      </p>
+    </div>
+  );
+}
+
+function VideoCard({ video }: { video: Video }) {
+  return (
+    <div className="flex gap-3 rounded-xl border bg-background p-2">
+      {/* Thumbnail host is fixed to i.ytimg.com from the validated video id. */}
+      <Image
+        src={video.thumbnail}
+        alt=""
+        width={128}
+        height={72}
+        className="h-[4.5rem] w-32 shrink-0 rounded-lg bg-muted object-cover"
+      />
+      <div className="min-w-0 py-1">
+        <p className="line-clamp-2 font-medium leading-snug">{video.title}</p>
+        <p className="mt-1 truncate text-sm text-muted-foreground">
+          {[video.channel, video.duration].filter(Boolean).join(" · ") || "YouTube"}
+        </p>
+        {video.partial ? (
+          <p className="mt-1 text-xs text-muted-foreground">The title did not load. You can still add it.</p>
+        ) : null}
+        <a
+          href={watchUrl(video.id)}
+          target="_blank"
+          rel="noreferrer"
+          className="mt-1 inline-flex items-center gap-1 text-sm text-primary"
+        >
+          Open on YouTube
+          <ExternalLink className="size-3.5" />
+        </a>
+      </div>
+    </div>
+  );
+}
+
+function AddControls({
+  canAdd,
+  adding,
+  count,
+  tooMany,
+  sample,
+  error,
+  onAdd,
+}: {
+  canAdd: boolean;
+  adding: boolean;
+  count: number;
+  tooMany: boolean;
+  sample: boolean;
+  error: string | null;
+  onAdd: () => void;
+}) {
+  const label = adding
+    ? "Adding…"
+    : sample
+      ? count > 0
+        ? `Try with ${count} sample ${count === 1 ? "playlist" : "playlists"}`
+        : "Select playlists to try"
+      : count > 0
+        ? `Add to ${count} ${count === 1 ? "playlist" : "playlists"}`
+        : "Select playlists";
+  return (
+    <div className="space-y-2">
+      {tooMany ? (
+        <p className="text-sm text-destructive">Select {MAX_PLAYLISTS} or fewer, then run it again for the rest.</p>
+      ) : null}
+      {error ? <p className="text-sm text-destructive">{error}</p> : null}
+      <Button type="button" className="h-12 w-full text-base" disabled={!canAdd} onClick={onAdd}>
+        {label}
+      </Button>
+    </div>
+  );
+}
+
+function Results({
+  results,
+  titles,
+  onDismiss,
+}: {
+  results: Result[];
+  titles: Map<string, string>;
+  onDismiss: () => void;
+}) {
+  const added = results.filter((result) => result.status === "added").length;
+  const sample = results.filter((result) => result.status === "sample").length;
+  const summary =
+    sample > 0
+      ? "Sample run. Nothing was added on YouTube."
+      : `Added to ${added} of ${results.length}.`;
+  return (
+    <div className="border-b bg-card px-4 py-3" aria-live="polite">
+      <div className="mb-2 flex items-center justify-between gap-3">
+        <p className="text-sm font-medium">{summary}</p>
+        <button type="button" className="text-sm text-muted-foreground" onClick={onDismiss}>
+          Dismiss
+        </button>
+      </div>
+      <ul className="max-h-40 space-y-1 overflow-y-auto text-sm">
+        {results.map((result) => (
+          <li key={result.playlistId} className="flex flex-col gap-0.5 sm:flex-row sm:items-start sm:justify-between sm:gap-3">
+            <span className="min-w-0 sm:truncate">{titles.get(result.playlistId) ?? result.playlistId}</span>
+            <span
+              className={cn(
+                "shrink-0",
+                result.status === "failed" ? "text-destructive" : "text-muted-foreground",
+              )}
+            >
+              {result.status === "added" ? (
+                <span className="inline-flex items-center gap-1 text-primary">
+                  <Check className="size-3.5" /> Added
+                </span>
+              ) : (
+                result.message
+              )}
+            </span>
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+}
+
+function Notice({
+  children,
+  tone = "info",
+  onDismiss,
+}: {
+  children: string;
+  tone?: "info" | "warn";
+  onDismiss?: () => void;
+}) {
+  return (
+    <div
+      className={cn(
+        "flex items-start justify-between gap-3 rounded-xl border px-3 py-2 text-sm",
+        tone === "warn" ? "border-destructive/40 text-destructive" : "bg-background text-muted-foreground",
+      )}
+    >
+      <p>{children}</p>
+      {onDismiss ? (
+        <button type="button" className="shrink-0 text-foreground" onClick={onDismiss}>
+          Dismiss
+        </button>
+      ) : null}
+    </div>
+  );
+}
+
+function EmptyState({ title, body }: { title: string; body: string }) {
+  return (
+    <div className="px-3 py-10">
+      <p className="font-medium">{title}</p>
+      <p className="mt-1 text-sm text-muted-foreground">{body}</p>
+    </div>
+  );
+}
+
+function SkeletonRows() {
+  return (
+    <div className="space-y-2 px-2 py-2" aria-hidden>
+      {Array.from({ length: 8 }, (_, index) => (
+        <div key={index} className="h-16 animate-pulse rounded-lg bg-muted" />
+      ))}
+    </div>
+  );
+}
