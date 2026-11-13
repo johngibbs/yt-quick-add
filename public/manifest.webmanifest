@@ -1,6 +1,6 @@
 {
-  "name": "Fanout",
-  "short_name": "Fanout",
+  "name": "YT Playlist Quick Add",
+  "short_name": "YT Quick Add",
   "description": "Add one YouTube video to several playlists you already have.",
   "start_url": "/",
   "display": "standalone",

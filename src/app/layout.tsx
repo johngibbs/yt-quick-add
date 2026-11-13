@@ -18,11 +18,11 @@ const display = Fraunces({
 });
 
 export const metadata: Metadata = {
-  title: "Fanout",
+  title: "YT Playlist Quick Add",
   description: "Add one YouTube video to several playlists you already have.",
-  applicationName: "Fanout",
+  applicationName: "YT Playlist Quick Add",
   manifest: "/manifest.webmanifest",
-  appleWebApp: { capable: true, title: "Fanout", statusBarStyle: "default" },
+  appleWebApp: { capable: true, title: "YT Playlist Quick Add", statusBarStyle: "default" },
   icons: { icon: "/icon.svg" },
 };
 

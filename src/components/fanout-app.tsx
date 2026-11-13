@@ -353,8 +353,11 @@ export function FanoutApp() {
         <div className="flex flex-col gap-5 px-4 py-4 lg:min-h-0 lg:flex-1 lg:overflow-y-auto lg:px-6 lg:py-6">
         <header className="flex items-start justify-between gap-3">
           <div>
-            <p className="text-xs font-medium tracking-[0.16em] text-muted-foreground uppercase">YouTube playlists</p>
-            <h1 className="font-display text-4xl leading-none tracking-tight">Fanout</h1>
+            <h1 className="font-display text-3xl leading-[1.05] tracking-tight">
+              YT Playlist
+              <br />
+              Quick Add
+            </h1>
             <p className="mt-2 max-w-xs text-sm text-muted-foreground">
               Paste a video, pick the playlists you already made, and add it to all of them.
             </p>
@@ -579,7 +582,7 @@ export function FanoutApp() {
           {status === "signed_out" ? (
             <EmptyState
               title="Connect YouTube to see your playlists"
-              body="Fanout only lists playlists that already exist on the channel you sign in with."
+              body="Only playlists that already exist on the channel you sign in with show up here."
             />
           ) : null}
           {status !== "loading" && status !== "signed_out" && !listError && filtered.length === 0 ? (
