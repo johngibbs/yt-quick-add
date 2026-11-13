@@ -1,7 +1,7 @@
 "use client";
 
 import Image from "next/image";
-import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { Check, ClipboardPaste, ExternalLink, Moon, RefreshCw, Search, Sun } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -9,7 +9,7 @@ import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
 import { filterPlaylists, pinSelected, sortPlaylists, type Playlist, type Privacy, type PrivacyFilter } from "@/lib/playlists";
 import { clearPlaylistCache, readPlaylistCache, writePlaylistCache, type PlaylistCache } from "@/lib/playlist-cache";
-import { watchUrl } from "@/lib/video-id";
+import { parseVideoId, watchUrl } from "@/lib/video-id";
 import { cn } from "cn";
 
 type Status = "loading" | "sample" | "signed_out" | "connected";
@@ -146,6 +146,7 @@ export function FanoutApp() {
   const [themeOverride, setThemeOverride] = useState<boolean | null>(null);
   const dark = themeOverride ?? boot.dark;
   const [copied, setCopied] = useState(false);
+  const linkedUrl = useRef(boot.url);
 
   async function rememberPlaylists(payload: {
     status?: string;
@@ -295,7 +296,20 @@ export function FanoutApp() {
     sessionStorage.setItem(DRAFT_SELECTION_KEY, JSON.stringify([...selected]));
   }, [selected, boot.redirectUri]);
 
+  function resetIfNewVideo(nextValue: string) {
+    const trimmed = nextValue.trim();
+    const nextId = parseVideoId(trimmed);
+    const previousId = parseVideoId(linkedUrl.current);
+    if (trimmed === linkedUrl.current.trim()) return;
+    if (nextId && previousId && nextId === previousId) return;
+    linkedUrl.current = trimmed;
+    setResults(null);
+    setActionError(null);
+    setSelectedOverride(new Set());
+  }
+
   async function resolveVideo(value: string) {
+    resetIfNewVideo(value);
     const trimmed = value.trim();
     if (!trimmed) {
       setVideo(null);
