@@ -8,6 +8,7 @@ import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
 import { filterPlaylists, sortPlaylists, type Playlist, type Privacy, type PrivacyFilter } from "@/lib/playlists";
+import { clearPlaylistCache, readPlaylistCache, writePlaylistCache, type PlaylistCache } from "@/lib/playlist-cache";
 import { watchUrl } from "@/lib/video-id";
 import { cn } from "cn";
 
@@ -120,6 +121,7 @@ export function FanoutApp() {
   const [playlists, setPlaylists] = useState<Playlist[]>([]);
   const [listError, setListError] = useState<string | null>(null);
   const [listTruncated, setListTruncated] = useState(false);
+  const [savedAt, setSavedAt] = useState<number | null>(null);
   const boot = useSyncExternalStore(subscribeBoot, readBoot, () => EMPTY_BOOT);
   const [authDismissed, setAuthDismissed] = useState(false);
   const authMessage = authDismissed ? null : boot.authMessage;
@@ -145,6 +147,40 @@ export function FanoutApp() {
   const dark = themeOverride ?? boot.dark;
   const [copied, setCopied] = useState(false);
 
+  async function rememberPlaylists(payload: {
+    status?: string;
+    channelId?: string | null;
+    channelTitle?: string | null;
+    truncated?: boolean;
+    playlists?: Playlist[];
+  }) {
+    const nextPlaylists = Array.isArray(payload.playlists) ? payload.playlists : [];
+    const truncated = payload.truncated === true;
+    setStatus((payload.status as Status) ?? "sample");
+    setChannelTitle(payload.channelTitle ?? null);
+    setPlaylists(nextPlaylists);
+    setListTruncated(truncated);
+    if (payload.status === "connected") {
+      const channelId =
+        (typeof payload.channelId === "string" && payload.channelId) ||
+        (typeof payload.channelTitle === "string" && payload.channelTitle) ||
+        "";
+      if (channelId) {
+        const saved: PlaylistCache = {
+          channelId,
+          channelTitle: payload.channelTitle ?? "",
+          playlists: nextPlaylists,
+          truncated,
+          savedAt: Date.now(),
+        };
+        setSavedAt(saved.savedAt);
+        await writePlaylistCache(saved);
+        return;
+      }
+    }
+    setSavedAt(null);
+  }
+
   async function loadPlaylists() {
     setListError(null);
     const response = await fetch("/api/playlists", { cache: "no-store" });
@@ -154,38 +190,54 @@ export function FanoutApp() {
       if (response.status === 401) {
         setStatus("signed_out");
         setPlaylists([]);
+        setSavedAt(null);
+        await clearPlaylistCache();
       }
       return;
     }
-    setStatus(payload.status ?? "sample");
-    setChannelTitle(payload.channelTitle ?? null);
-    setPlaylists(Array.isArray(payload.playlists) ? payload.playlists : []);
-    setListTruncated(payload.truncated === true);
+    await rememberPlaylists(payload ?? {});
   }
 
   useEffect(() => {
     const controller = new AbortController();
-    void fetch("/api/playlists", { cache: "no-store", signal: controller.signal })
-      .then(async (response) => {
-        const payload = await response.json().catch(() => null);
+    void (async () => {
+      const sessionResponse = await fetch("/api/session", { cache: "no-store", signal: controller.signal });
+      const session = await sessionResponse.json().catch(() => null);
+      if (controller.signal.aborted) return;
+      if (session?.status === "connected") {
+        const channelId =
+          (typeof session.channelId === "string" && session.channelId) ||
+          (typeof session.channelTitle === "string" && session.channelTitle) ||
+          "";
+        const cached = channelId ? await readPlaylistCache() : null;
         if (controller.signal.aborted) return;
-        if (!response.ok) {
-          setListError(payload?.error ?? "Couldn't load playlists.");
-          if (response.status === 401) {
-            setStatus("signed_out");
-            setPlaylists([]);
-          }
+        if (cached && channelId && cached.channelId === channelId) {
+          setListError(null);
+          setStatus("connected");
+          setChannelTitle(cached.channelTitle || session.channelTitle || null);
+          setPlaylists(cached.playlists);
+          setListTruncated(cached.truncated);
+          setSavedAt(cached.savedAt);
           return;
         }
-        setListError(null);
-        setStatus(payload?.status ?? "sample");
-        setChannelTitle(payload?.channelTitle ?? null);
-        setPlaylists(Array.isArray(payload?.playlists) ? payload.playlists : []);
-        setListTruncated(payload?.truncated === true);
-      })
-      .catch(() => {
-        if (!controller.signal.aborted) setListError("Couldn't load playlists.");
-      });
+      }
+      const response = await fetch("/api/playlists", { cache: "no-store", signal: controller.signal });
+      const payload = await response.json().catch(() => null);
+      if (controller.signal.aborted) return;
+      if (!response.ok) {
+        setListError(payload?.error ?? "Couldn't load playlists.");
+        if (response.status === 401) {
+          setStatus("signed_out");
+          setPlaylists([]);
+          setSavedAt(null);
+        }
+        return;
+      }
+      setListError(null);
+      await rememberPlaylists(payload ?? {});
+    })().catch(() => {
+      if (!controller.signal.aborted) setListError("Couldn't load playlists.");
+    });
     return () => controller.abort();
   }, []);
 
@@ -327,6 +379,8 @@ export function FanoutApp() {
     await fetch("/api/auth/logout", { method: "POST" });
     setSelectedOverride(new Set());
     setResults(null);
+    setSavedAt(null);
+    await clearPlaylistCache();
     await loadPlaylists();
   }
 
@@ -557,6 +611,11 @@ export function FanoutApp() {
               </Button>
             </div>
           </div>
+          {savedAt ? (
+            <p className="text-sm text-muted-foreground">
+              Saved on this device {formatSavedAt(savedAt)}. Refresh downloads the latest from YouTube.
+            </p>
+          ) : null}
           {listTruncated ? (
             <Notice tone="warn">
               {`Some playlists are not listed. Showing ${playlists.length.toLocaleString()}, and YouTube still had more. This app stops after 5,000.`}
@@ -873,6 +932,15 @@ function Results({
       </ul>
     </div>
   );
+}
+
+function formatSavedAt(savedAt: number): string {
+  return new Intl.DateTimeFormat(undefined, {
+    month: "short",
+    day: "numeric",
+    hour: "numeric",
+    minute: "2-digit",
+  }).format(savedAt);
 }
 
 function Notice({

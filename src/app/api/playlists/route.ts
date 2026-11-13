@@ -29,6 +29,7 @@ export async function GET() {
     return Response.json({
       status: "connected",
       sample: false,
+      channelId: session.channelId,
       channelTitle: session.channelTitle,
       truncated,
       playlists,
