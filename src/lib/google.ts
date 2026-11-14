@@ -250,6 +250,31 @@ export async function listPlaylists(token: string): Promise<{ playlists: Playlis
   return { playlists, truncated };
 }
 
+export async function fetchPlaylist(token: string, playlistId: string): Promise<Playlist | null> {
+  const params = new URLSearchParams({
+    part: "snippet,contentDetails,status",
+    id: playlistId,
+  });
+  const payload = await youtube(`playlists?${params.toString()}`, token);
+  const items = (payload as { items?: unknown }).items;
+  const first = Array.isArray(items) ? items[0] : null;
+  if (!first || typeof first !== "object") return null;
+  const record = first as {
+    id?: unknown;
+    snippet?: { title?: unknown; description?: unknown };
+    contentDetails?: { itemCount?: unknown };
+    status?: { privacyStatus?: unknown };
+  };
+  if (typeof record.id !== "string" || typeof record.snippet?.title !== "string") return null;
+  return {
+    id: record.id,
+    title: record.snippet.title.slice(0, 300),
+    description: typeof record.snippet.description === "string" ? record.snippet.description.slice(0, 500) : "",
+    privacy: asPrivacy(record.status?.privacyStatus),
+    itemCount: typeof record.contentDetails?.itemCount === "number" ? record.contentDetails.itemCount : 0,
+  };
+}
+
 export async function fetchVideo(token: string, videoId: string): Promise<VideoDetails | null> {
   const payload = await youtube(`videos?part=snippet,contentDetails&id=${encodeURIComponent(videoId)}`, token);
   const items = (payload as { items?: unknown }).items;

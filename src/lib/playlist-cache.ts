@@ -25,13 +25,14 @@ export function parsePlaylistCache(value: unknown): PlaylistCache | null {
     if (!item || typeof item !== "object") return null;
     const playlist = item as Partial<Playlist>;
     if (typeof playlist.id !== "string" || typeof playlist.title !== "string" || !isPrivacy(playlist.privacy)) return null;
-    playlists.push({
-      id: playlist.id,
-      title: playlist.title,
-      description: typeof playlist.description === "string" ? playlist.description : "",
-      privacy: playlist.privacy,
-      itemCount: typeof playlist.itemCount === "number" ? playlist.itemCount : 0,
-    });
+      playlists.push({
+        id: playlist.id,
+        title: playlist.title,
+        description: typeof playlist.description === "string" ? playlist.description : "",
+        privacy: playlist.privacy,
+        itemCount: typeof playlist.itemCount === "number" ? playlist.itemCount : 0,
+        ...(typeof playlist.baselineItemCount === "number" ? { baselineItemCount: playlist.baselineItemCount } : {}),
+      });
   }
   return {
     channelId: typeof record.channelId === "string" ? record.channelId : "",

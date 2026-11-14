@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { classifyPlaylistId, filterPlaylists, pinSelected, sortPlaylists, type Playlist } from "./playlists";
+import { classifyPlaylistId, filterPlaylists, notePlaylistCountChanges, pinSelected, sortPlaylists, type Playlist } from "./playlists";
 
 const playlists: Playlist[] = [
   { id: "a", title: "Late night jazz", description: "", privacy: "public", itemCount: 12 },
@@ -45,6 +45,25 @@ test("keeps selected playlists ahead of the current search", () => {
     pinSelected(playlists, matches, ["missing"]).map((playlist) => playlist.id),
     ["d", "b"],
   );
+});
+
+test("keeps the previous video count when a playlist list is refreshed", () => {
+  const previous = notePlaylistCountChanges(
+    [],
+    [
+      { id: "PLjazz", title: "Jazz", description: "", privacy: "public", itemCount: 12 },
+      { id: "PLcook", title: "Cooking", description: "", privacy: "private", itemCount: 4 },
+    ],
+  );
+  const refreshed = notePlaylistCountChanges(previous, [
+    { id: "PLjazz", title: "Jazz", description: "", privacy: "public", itemCount: 15 },
+    { id: "PLcook", title: "Cooking", description: "", privacy: "private", itemCount: 4 },
+    { id: "PLnew", title: "New", description: "", privacy: "public", itemCount: 1 },
+  ]);
+  assert.equal(refreshed[0]?.baselineItemCount, 12);
+  assert.equal(refreshed[0]?.itemCount, 15);
+  assert.equal(refreshed[1]?.baselineItemCount, 4);
+  assert.equal(refreshed[2]?.baselineItemCount, 1);
 });
 
 test("blocks special YouTube playlists the API cannot edit", () => {

@@ -6,6 +6,7 @@ export type Playlist = {
   description: string;
   privacy: Privacy;
   itemCount: number;
+  baselineItemCount?: number;
 };
 
 export type PrivacyFilter = "all" | Privacy;
@@ -43,6 +44,22 @@ export function pinSelected(
     pinnedIds.add(id);
   }
   return [...pinned, ...matches.filter((playlist) => !pinnedIds.has(playlist.id))];
+}
+
+export function notePlaylistCountChanges(previous: Playlist[], next: Playlist[]): Playlist[] {
+  const baselines = new Map(previous.map((playlist) => [playlist.id, playlist.baselineItemCount ?? playlist.itemCount]));
+  return next.map((playlist) => ({
+    ...playlist,
+    baselineItemCount: baselines.has(playlist.id) ? baselines.get(playlist.id) : playlist.itemCount,
+  }));
+}
+
+export function acceptPlaylistCount(playlist: Playlist, itemCount: number): Playlist {
+  return { ...playlist, itemCount, baselineItemCount: itemCount };
+}
+
+export function playlistCountChanged(playlist: Playlist): boolean {
+  return playlist.baselineItemCount !== undefined && playlist.baselineItemCount !== playlist.itemCount;
 }
 
 export function sortPlaylists(playlists: Playlist[], recentIds: string[]): Playlist[] {

@@ -7,7 +7,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
-import { filterPlaylists, pinSelected, sortPlaylists, type Playlist, type Privacy, type PrivacyFilter } from "@/lib/playlists";
+import { filterPlaylists, notePlaylistCountChanges, pinSelected, playlistCountChanged, sortPlaylists, acceptPlaylistCount, type Playlist, type Privacy, type PrivacyFilter } from "@/lib/playlists";
 import { clearPlaylistCache, readPlaylistCache, writePlaylistCache, type PlaylistCache } from "@/lib/playlist-cache";
 import { parseVideoId, watchUrl } from "@/lib/video-id";
 import { cn } from "cn";
@@ -146,7 +146,14 @@ export function FanoutApp() {
   const [themeOverride, setThemeOverride] = useState<boolean | null>(null);
   const dark = themeOverride ?? boot.dark;
   const [copied, setCopied] = useState(false);
+  const [refreshingId, setRefreshingId] = useState<string | null>(null);
+  const [rowError, setRowError] = useState<{ id: string; message: string } | null>(null);
   const linkedUrl = useRef(boot.url);
+  const playlistsRef = useRef(playlists);
+
+  useEffect(() => {
+    playlistsRef.current = playlists;
+  });
 
   async function rememberPlaylists(payload: {
     status?: string;
@@ -155,7 +162,11 @@ export function FanoutApp() {
     truncated?: boolean;
     playlists?: Playlist[];
   }) {
-    const nextPlaylists = Array.isArray(payload.playlists) ? payload.playlists : [];
+    const nextPlaylists = notePlaylistCountChanges(
+      playlistsRef.current,
+      Array.isArray(payload.playlists) ? payload.playlists : [],
+    );
+    playlistsRef.current = nextPlaylists;
     const truncated = payload.truncated === true;
     setStatus((payload.status as Status) ?? "sample");
     setChannelTitle(payload.channelTitle ?? null);
@@ -197,6 +208,48 @@ export function FanoutApp() {
       return;
     }
     await rememberPlaylists(payload ?? {});
+  }
+
+  async function refreshPlaylist(id: string) {
+    setRefreshingId(id);
+    setRowError(null);
+    const response = await fetch(`/api/playlists/${encodeURIComponent(id)}`, { cache: "no-store" });
+    const payload = await response.json().catch(() => null);
+    if (!response.ok || !payload?.playlist) {
+      setRefreshingId(null);
+      setRowError({ id, message: payload?.error ?? "Couldn't refresh that playlist." });
+      if (response.status === 401) {
+        setStatus("signed_out");
+        setPlaylists([]);
+      }
+      return;
+    }
+    const fresh = payload.playlist as Playlist;
+    let nextList: Playlist[] = [];
+    setPlaylists((current) => {
+      nextList = current.map((playlist) =>
+        playlist.id === id
+          ? acceptPlaylistCount(
+              {
+                ...playlist,
+                title: fresh.title,
+                description: fresh.description,
+                privacy: fresh.privacy,
+              },
+              fresh.itemCount,
+            )
+          : playlist,
+      );
+      playlistsRef.current = nextList;
+      return nextList;
+    });
+    const cached = await readPlaylistCache();
+    if (cached) {
+      const savedAt = Date.now();
+      await writePlaylistCache({ ...cached, playlists: nextList, savedAt });
+      setSavedAt(savedAt);
+    }
+    setRefreshingId(null);
   }
 
   useEffect(() => {
@@ -682,31 +735,58 @@ export function FanoutApp() {
                   const isRecent = recent.includes(playlist.id);
                   return (
                     <li key={playlist.id} className="[content-visibility:auto] [contain-intrinsic-size:auto_4.5rem]">
-                      <label
-                        className={cn(
-                          "flex min-h-16 cursor-pointer items-center gap-3 rounded-lg px-2 py-2.5",
-                          checked && "bg-primary/10",
-                        )}
-                      >
-                        <Checkbox
-                          checked={checked}
-                          onCheckedChange={() => toggle(playlist.id)}
-                          className="size-5"
-                          aria-label={playlist.title}
-                        />
-                        <span className="min-w-0 flex-1">
-                          <span className="block truncate text-base font-medium">{playlist.title}</span>
-                          <span className="mt-0.5 flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
-                            <Badge variant="outline" className="h-5 px-1.5 font-normal">
-                              {privacyLabel(playlist.privacy)}
-                            </Badge>
-                            <span>
-                              {playlist.itemCount} {playlist.itemCount === 1 ? "video" : "videos"}
+                      <div className="flex items-center">
+                        <label
+                          className={cn(
+                            "flex min-h-16 min-w-0 flex-1 cursor-pointer items-center gap-3 rounded-lg px-2 py-2.5",
+                            checked && "bg-primary/10",
+                          )}
+                        >
+                          <Checkbox
+                            checked={checked}
+                            onCheckedChange={() => toggle(playlist.id)}
+                            className="size-5"
+                            aria-label={playlist.title}
+                          />
+                          <span className="min-w-0 flex-1">
+                            <span className="block truncate text-base font-medium">{playlist.title}</span>
+                            <span className="mt-0.5 flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+                              <Badge variant="outline" className="h-5 px-1.5 font-normal">
+                                {privacyLabel(playlist.privacy)}
+                              </Badge>
+                              {playlistCountChanged(playlist) && playlist.baselineItemCount !== undefined ? (
+                                <span>
+                                  <span className="text-destructive line-through">{playlist.baselineItemCount}</span>{" "}
+                                  <span className="font-medium text-emerald-700 dark:text-emerald-400">{playlist.itemCount}</span>{" "}
+                                  {playlist.itemCount === 1 ? "video" : "videos"}
+                                </span>
+                              ) : (
+                                <span>
+                                  {playlist.itemCount} {playlist.itemCount === 1 ? "video" : "videos"}
+                                </span>
+                              )}
+                              {isRecent ? <span>Recent</span> : null}
                             </span>
-                            {isRecent ? <span>Recent</span> : null}
                           </span>
-                        </span>
-                      </label>
+                        </label>
+                        {playlistCountChanged(playlist) ? (
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="sm"
+                            className="mr-1 h-9 shrink-0 px-2"
+                            aria-label={`Refresh ${playlist.title}`}
+                            disabled={refreshingId === playlist.id}
+                            onClick={() => void refreshPlaylist(playlist.id)}
+                          >
+                            <RefreshCw className={refreshingId === playlist.id ? "animate-spin" : undefined} />
+                            Refresh
+                          </Button>
+                        ) : null}
+                      </div>
+                      {rowError?.id === playlist.id ? (
+                        <p className="px-2 pb-2 text-xs text-destructive">{rowError.message}</p>
+                      ) : null}
                     </li>
                   );
                 })
