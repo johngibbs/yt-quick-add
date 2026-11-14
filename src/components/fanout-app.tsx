@@ -8,7 +8,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button, buttonVariants } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
-import { filterPlaylists, notePlaylistCountChanges, pinSelected, playlistCountChanged, sortPlaylists, acceptPlaylistCount, type Playlist, type Privacy, type PrivacyFilter } from "@/lib/playlists";
+import { filterPlaylists, notePlaylistCountChanges, pinSelected, playlistCountChanged, sortPlaylists, acceptPlaylistCount, keptPlaylistSelection, type Playlist, type Privacy, type PrivacyFilter } from "@/lib/playlists";
 import { clearPlaylistCache, readPlaylistCache, writePlaylistCache, type PlaylistCache } from "@/lib/playlist-cache";
 import { collectPlaylistVideoIds, isRateLimit, PlaylistVideoError } from "@/lib/collect-playlist-videos";
 import { readPlaylistVideos, writePlaylistVideos } from "@/lib/playlist-video-store";
@@ -691,7 +691,8 @@ export function FanoutApp() {
   function toggle(id: string) {
     setSelectedOverride((current) => {
       const next = new Set(current ?? selected);
-      if (next.has(id)) {
+      const shown = next.has(id) || (memberIds.has(id) && !dismissedMembers.current.has(id));
+      if (shown) {
         next.delete(id);
         dismissedMembers.current.add(id);
       } else {
@@ -703,12 +704,8 @@ export function FanoutApp() {
     setResults(null);
   }
 
-  function selectShown() {
-    setSelectedOverride((current) => {
-      const next = new Set(current ?? selected);
-      for (const playlist of matches) next.add(playlist.id);
-      return next;
-    });
+  function clearSelection() {
+    setSelectedOverride(new Set(keptPlaylistSelection(memberIds, dismissedMembers.current)));
   }
 
   function remember(ids: string[]) {
@@ -816,6 +813,7 @@ export function FanoutApp() {
   }
 
   const tooMany = selected.size > MAX_PLAYLISTS;
+  const keptSelection = new Set(keptPlaylistSelection(memberIds, dismissedMembers.current));
   const canAdd = Boolean(video) && selected.size > 0 && !tooMany && !adding && status !== "loading";
 
   return (
@@ -1015,19 +1013,16 @@ export function FanoutApp() {
                 : `${visible.length} shown · ${selected.size} selected`}
             </p>
             <div className="flex gap-2">
-              <Button type="button" variant="ghost" size="sm" className="h-9" onClick={selectShown} disabled={matches.length === 0}>
-                Select shown
-              </Button>
               <Button
                 type="button"
                 variant="ghost"
                 size="sm"
                 className="h-9"
                 aria-label="Clear selection"
-                onClick={() => setSelectedOverride(new Set())}
-                disabled={selected.size === 0}
+                onClick={clearSelection}
+                disabled={[...selected].every((id) => keptSelection.has(id))}
               >
-                Clear
+                Clear selection
               </Button>
               <Menu.Root>
                 <Menu.Trigger
@@ -1137,7 +1132,7 @@ export function FanoutApp() {
           <ul className="divide-y divide-border">
             {status !== "loading" && !listError
               ? visible.map((playlist) => {
-                  const checked = selected.has(playlist.id);
+                  const checked = selected.has(playlist.id) || keptSelection.has(playlist.id);
                   const isRecent = recent.includes(playlist.id);
                   return (
                     <li key={playlist.id} className="[content-visibility:auto] [contain-intrinsic-size:auto_4.5rem]">

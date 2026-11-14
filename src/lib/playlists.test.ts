@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { classifyPlaylistId, filterPlaylists, notePlaylistCountChanges, pinSelected, sortPlaylists, type Playlist } from "./playlists";
+import { classifyPlaylistId, filterPlaylists, keptPlaylistSelection, notePlaylistCountChanges, pinSelected, sortPlaylists, type Playlist } from "./playlists";
 
 const playlists: Playlist[] = [
   { id: "a", title: "Late night jazz", description: "", privacy: "public", itemCount: 12 },
@@ -33,6 +33,12 @@ test("filters by privacy and sorts recent playlists first", () => {
     sortPlaylists(playlists, ["d", "a"]).map((playlist) => playlist.id),
     ["d", "a", "c", "b"],
   );
+});
+
+test("keeps playlists that already contain the video when the selection is cleared", () => {
+  assert.deepEqual(keptPlaylistSelection(["already", "also"], []).sort(), ["already", "also"]);
+  assert.deepEqual(keptPlaylistSelection(["already", "removed"], ["removed"]), ["already"]);
+  assert.deepEqual(keptPlaylistSelection([], ["manual"]), []);
 });
 
 test("keeps selected playlists ahead of the current search", () => {

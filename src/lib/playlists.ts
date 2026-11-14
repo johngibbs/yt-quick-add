@@ -62,6 +62,11 @@ export function playlistCountChanged(playlist: Playlist): boolean {
   return playlist.baselineItemCount !== undefined && playlist.baselineItemCount !== playlist.itemCount;
 }
 
+export function keptPlaylistSelection(alreadyIn: Iterable<string>, dismissed: Iterable<string>): string[] {
+  const skipped = new Set(dismissed);
+  return [...alreadyIn].filter((id) => !skipped.has(id));
+}
+
 export function sortPlaylists(playlists: Playlist[], recentIds: string[]): Playlist[] {
   const rank = new Map(recentIds.map((id, index) => [id, index]));
   return [...playlists].sort((a, b) => {
