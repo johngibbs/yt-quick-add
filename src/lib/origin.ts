@@ -85,12 +85,30 @@ export function safeCallbackUri(value: string | undefined, fallbackOrigin: strin
   }
 }
 
-export function sameOrigin(request: Request): boolean {
-  const origin = request.headers.get("origin");
-  if (!origin) return false;
+function originHeaderMatches(request: Request, origin: string): boolean {
+  let actual: URL;
   try {
-    return new URL(origin).origin === requestOrigin(request);
+    actual = new URL(origin);
   } catch {
     return false;
   }
+  if (actual.origin === requestOrigin(request)) return true;
+  const host = actual.host.toLowerCase();
+  const upstream = [
+    ...hostsFromHeader(request.headers.get("host")),
+    ...hostsFromHeader(request.headers.get("x-forwarded-host")),
+  ].map((item) => item.toLowerCase());
+  return upstream.includes(host) && (isPlatformHost(host) || isLocalHost(host));
+}
+
+export function sameOrigin(request: Request): boolean {
+  const site = (request.headers.get("sec-fetch-site") || "").toLowerCase();
+  if (site === "cross-site" || site === "same-site") return false;
+
+  const origin = request.headers.get("origin");
+  if (origin && origin !== "null") return originHeaderMatches(request, origin);
+
+  if (site === "same-origin") return true;
+  const method = request.method.toUpperCase();
+  return method === "GET" || method === "HEAD";
 }

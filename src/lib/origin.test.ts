@@ -38,12 +38,54 @@ test("keeps local development on http localhost", () => {
 test("accepts the public origin when the proxy host differs", () => {
   const headers = {
     origin: APP,
+    "sec-fetch-site": "same-origin",
     "x-forwarded-host": VERCEL,
     host: VERCEL,
   };
   const request = new Request(`https://${VERCEL}/api/add`, { method: "POST", headers });
   assert.equal(sameOrigin(request), true);
-  assert.equal(sameOrigin(new Request(`https://${VERCEL}/api/add`, { method: "POST", headers: { origin: "https://evil.example" } })), false);
+  assert.equal(
+    sameOrigin(
+      new Request(`https://${VERCEL}/api/add`, {
+        method: "POST",
+        headers: { origin: "https://evil.example", "sec-fetch-site": "cross-site" },
+      }),
+    ),
+    false,
+  );
+});
+
+test("rejects a posted action with no Origin", () => {
+  const request = new Request(`https://${VERCEL}/api/add`, {
+    method: "POST",
+    headers: { referer: `${APP}/`, "x-forwarded-host": VERCEL, host: VERCEL },
+  });
+  assert.equal(sameOrigin(request), false);
+});
+
+test("accepts a same-origin read when the browser omits Origin", () => {
+  const headers = {
+    referer: `${APP}/`,
+    "sec-fetch-site": "same-origin",
+    "x-forwarded-host": VERCEL,
+    host: VERCEL,
+  };
+  const request = new Request(`https://${VERCEL}/api/playlist-items?playlistId=PLtest`, { headers });
+  assert.equal(sameOrigin(request), true);
+});
+
+test("rejects another app on the same parent domain", () => {
+  const request = new Request(`https://${VERCEL}/api/add`, {
+    method: "POST",
+    headers: {
+      origin: "https://evil.apps.grok.bot",
+      referer: "https://evil.apps.grok.bot/",
+      "sec-fetch-site": "same-site",
+      "x-forwarded-host": VERCEL,
+      host: VERCEL,
+    },
+  });
+  assert.equal(sameOrigin(request), false);
 });
 
 test("reuses only a callback URI on the public app or localhost", () => {
