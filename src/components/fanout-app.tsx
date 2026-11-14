@@ -2,7 +2,7 @@
 
 import Image from "next/image";
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
-import { Check, ChevronDown, ClipboardPaste, ExternalLink, Moon, RefreshCw, Search, Sun } from "lucide-react";
+import { Check, ChevronDown, ClipboardPaste, ExternalLink, Moon, RefreshCw, Search, Sun, X } from "lucide-react";
 import { Menu } from "@base-ui/react/menu";
 import { Badge } from "@/components/ui/badge";
 import { Button, buttonVariants } from "@/components/ui/button";
@@ -200,6 +200,7 @@ export function FanoutApp() {
   );
   const loadStoredVideosRef = useRef<() => Promise<void>>(async () => {});
   const videoIdRef = useRef<string | null>(null);
+  const videoLookup = useRef(0);
 
   useEffect(() => {
     playlistsRef.current = playlists;
@@ -528,6 +529,8 @@ export function FanoutApp() {
   useEffect(() => {
     const lookup = boot.url.trim();
     if (!lookup) return;
+    const lookupId = videoLookup.current + 1;
+    videoLookup.current = lookupId;
     const controller = new AbortController();
     void fetch(`/api/video?url=${encodeURIComponent(lookup)}`, {
       cache: "no-store",
@@ -535,7 +538,7 @@ export function FanoutApp() {
     })
       .then(async (response) => {
         const payload = await response.json().catch(() => null);
-        if (controller.signal.aborted) return;
+        if (controller.signal.aborted || lookupId !== videoLookup.current) return;
         setVideoLoading(false);
         if (!response.ok) {
           setVideo(null);
@@ -547,7 +550,7 @@ export function FanoutApp() {
         selectKnownPlaylists(payload.video?.id ?? null);
       })
       .catch(() => {
-        if (!controller.signal.aborted) {
+        if (!controller.signal.aborted && lookupId === videoLookup.current) {
           setVideoLoading(false);
           setVideoError("Couldn't read that link.");
         }
@@ -623,6 +626,20 @@ export function FanoutApp() {
     };
   }, [status, playlistIdsKey]);
 
+  function clearVideoLink() {
+    videoLookup.current += 1;
+    linkedUrl.current = "";
+    dismissedMembers.current = new Set();
+    setUrlOverride("");
+    setVideo(null);
+    setVideoError(null);
+    setVideoLoading(false);
+    setResults(null);
+    setActionError(null);
+    setMemberIds(new Set());
+    setSelectedOverride(new Set());
+  }
+
   function resetIfNewVideo(nextValue: string) {
     const trimmed = nextValue.trim();
     const nextId = parseVideoId(trimmed);
@@ -638,6 +655,8 @@ export function FanoutApp() {
   }
 
   async function resolveVideo(value: string) {
+    const lookup = videoLookup.current + 1;
+    videoLookup.current = lookup;
     resetIfNewVideo(value);
     const trimmed = value.trim();
     if (!trimmed) {
@@ -649,6 +668,7 @@ export function FanoutApp() {
     setVideoError(null);
     const response = await fetch(`/api/video?url=${encodeURIComponent(trimmed)}`, { cache: "no-store" });
     const payload = await response.json().catch(() => null);
+    if (lookup !== videoLookup.current) return;
     setVideoLoading(false);
     if (!response.ok) {
       setVideo(null);
@@ -861,36 +881,52 @@ export function FanoutApp() {
             Video link
           </label>
           <div className="flex gap-2">
-            <Input
-              id="video-url"
-              value={url}
-              placeholder="https://youtu.be/…"
-              autoCapitalize="off"
-              autoCorrect="off"
-              spellCheck={false}
-              enterKeyHint="go"
-              className="h-12 text-base md:text-base"
-              onChange={(event) => {
-                setUrlOverride(event.target.value);
-                setVideoError(null);
-              }}
-              onPaste={(event) => {
-                const text = event.clipboardData.getData("text");
-                if (!text.trim()) return;
-                event.preventDefault();
-                setUrlOverride(text);
-                void resolveVideo(text);
-              }}
-              onKeyDown={(event) => {
-                if (event.key === "Enter") {
+            <div className="relative min-w-0 flex-1">
+              <Input
+                id="video-url"
+                value={url}
+                placeholder="https://youtu.be/…"
+                autoCapitalize="off"
+                autoCorrect="off"
+                spellCheck={false}
+                enterKeyHint="go"
+                className={cn("h-12 text-base md:text-base", url && "pr-10")}
+                onChange={(event) => {
+                  const next = event.target.value;
+                  setUrlOverride(next);
+                  setVideoError(null);
+                  if (!next.trim()) clearVideoLink();
+                }}
+                onPaste={(event) => {
+                  const text = event.clipboardData.getData("text");
+                  if (!text.trim()) return;
                   event.preventDefault();
-                  void resolveVideo(url);
-                }
-              }}
-              onBlur={() => {
-                if (url.trim()) void resolveVideo(url);
-              }}
-            />
+                  setUrlOverride(text);
+                  void resolveVideo(text);
+                }}
+                onKeyDown={(event) => {
+                  if (event.key === "Enter") {
+                    event.preventDefault();
+                    void resolveVideo(url);
+                  }
+                }}
+                onBlur={() => {
+                  if (url.trim()) void resolveVideo(url);
+                }}
+              />
+              {url ? (
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon"
+                  className="absolute top-1/2 right-1 size-9 -translate-y-1/2"
+                  aria-label="Clear video link"
+                  onClick={clearVideoLink}
+                >
+                  <X />
+                </Button>
+              ) : null}
+            </div>
             <Button
               type="button"
               variant="outline"
