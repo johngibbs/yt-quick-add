@@ -495,23 +495,21 @@ export function FanoutApp() {
           return;
         }
       }
-      if (nextStatus !== "connected") {
-        const response = await fetch("/api/playlists", { cache: "no-store", signal });
-        const payload = await response.json().catch(() => null);
-        if (signal.aborted) return;
-        if (!response.ok) {
-          setListError(payload?.error ?? "Couldn't load playlists.");
-          if (response.status === 401) {
-            playlistsRef.current = [];
-            setStatus("signed_out");
-            setPlaylists([]);
-            setSavedAt(null);
-          }
-          return;
+      const response = await fetch("/api/playlists", { cache: "no-store", signal });
+      const payload = await response.json().catch(() => null);
+      if (signal.aborted) return;
+      if (!response.ok) {
+        setListError(payload?.error ?? "Couldn't load playlists.");
+        if (response.status === 401) {
+          playlistsRef.current = [];
+          setStatus("signed_out");
+          setPlaylists([]);
+          setSavedAt(null);
         }
-        setListError(null);
-        nextStatus = await rememberPlaylists(payload ?? {}, { reveal: false });
+        return;
       }
+      setListError(null);
+      nextStatus = await rememberPlaylists(payload ?? {}, { reveal: false });
       if (signal.aborted) return;
       if (nextStatus === "connected") {
         await loadStoredVideosRef.current();
