@@ -203,7 +203,6 @@ export function FanoutApp() {
   const videoLookup = useRef(0);
 
   useEffect(() => {
-    playlistsRef.current = playlists;
     selectedRef.current = selected;
     videoIdRef.current = video?.id ?? null;
     syncPlaylistVideosRef.current = syncPlaylistVideos;
@@ -491,7 +490,9 @@ export function FanoutApp() {
           setListTruncated(cached.truncated);
           setSavedAt(cached.savedAt);
           playlistsRef.current = cached.playlists;
-          nextStatus = "connected";
+          setPlaylists(cached.playlists);
+          setStatus("connected");
+          return;
         }
       }
       if (nextStatus !== "connected") {
