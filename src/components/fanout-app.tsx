@@ -1213,7 +1213,7 @@ export function FanoutApp() {
                         <label
                           className={cn(
                             "flex min-h-16 min-w-0 flex-1 cursor-pointer items-center gap-3 rounded-lg px-2 py-2.5",
-                            checked && "bg-primary/10",
+                            checked ? "bg-primary/10 dark:bg-primary/20" : isRecent && "bg-primary/5 dark:bg-primary/10",
                           )}
                         >
                           <Checkbox
