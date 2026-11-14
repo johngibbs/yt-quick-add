@@ -705,7 +705,9 @@ export function FanoutApp() {
   }
 
   function clearSelection() {
-    setSelectedOverride(new Set(keptPlaylistSelection(memberIds, dismissedMembers.current)));
+    const kept = new Set(keptPlaylistSelection(memberIds, dismissedMembers.current));
+    if ([...selected].every((id) => kept.has(id))) return;
+    setSelectedOverride(kept);
   }
 
   function remember(ids: string[]) {
@@ -814,6 +816,7 @@ export function FanoutApp() {
 
   const tooMany = selected.size > MAX_PLAYLISTS;
   const keptSelection = new Set(keptPlaylistSelection(memberIds, dismissedMembers.current));
+  const canClearSelection = [...selected].some((id) => !keptSelection.has(id));
   const canAdd = Boolean(video) && selected.size > 0 && !tooMany && !adding && status !== "loading";
 
   return (
@@ -1020,7 +1023,7 @@ export function FanoutApp() {
                 className="h-9"
                 aria-label="Clear selection"
                 onClick={clearSelection}
-                disabled={[...selected].every((id) => keptSelection.has(id))}
+                disabled={!canClearSelection}
               >
                 Clear selection
               </Button>
