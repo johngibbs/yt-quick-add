@@ -705,8 +705,8 @@ export function FanoutApp() {
     [playlists, query, privacy, recent, sort],
   );
   const visible = useMemo(
-    () => pinSelected(playlists, matches, selected),
-    [playlists, matches, selected],
+    () => pinSelected(playlists, matches, selected, keptPlaylistSelection(memberIds, dismissedMembers.current), recent),
+    [playlists, matches, selected, memberIds, recent],
   );
   const titles = useMemo(() => new Map(playlists.map((playlist) => [playlist.id, playlist.title])), [playlists]);
 
@@ -1048,6 +1048,17 @@ export function FanoutApp() {
                 : `${visible.length} shown · ${selected.size} selected`}
             </p>
             <div className="flex gap-2">
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                className="h-9"
+                aria-label="Clear selection"
+                onClick={clearSelection}
+                disabled={!canClearSelection}
+              >
+                Clear selection
+              </Button>
               <Menu.Root>
                 <Menu.Trigger
                   className={cn(buttonVariants({ variant: "ghost", size: "sm" }), "h-9 px-2")}
@@ -1086,17 +1097,6 @@ export function FanoutApp() {
                   </Menu.Positioner>
                 </Menu.Portal>
               </Menu.Root>
-              <Button
-                type="button"
-                variant="ghost"
-                size="sm"
-                className="h-9"
-                aria-label="Clear selection"
-                onClick={clearSelection}
-                disabled={!canClearSelection}
-              >
-                Clear selection
-              </Button>
               <Menu.Root>
                 <Menu.Trigger
                   className={cn(buttonVariants({ variant: "ghost", size: "sm" }), "h-9 px-2")}

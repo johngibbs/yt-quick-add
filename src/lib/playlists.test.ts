@@ -78,6 +78,18 @@ test("keeps selected playlists ahead of the current search", () => {
   );
 });
 
+test("puts already-in playlists ahead of other selections", () => {
+  const matches = sortPlaylists(playlists, [], "name-asc");
+  const recent = [
+    { id: "b", usedAt: 30 },
+    { id: "a", usedAt: 10 },
+  ];
+  assert.deepEqual(
+    pinSelected(playlists, matches, ["b", "d"], ["c", "a"], recent).map((playlist) => playlist.id),
+    ["a", "c", "b", "d"],
+  );
+});
+
 test("keeps the previous video count when a playlist list is refreshed", () => {
   const previous = notePlaylistCountChanges(
     [],

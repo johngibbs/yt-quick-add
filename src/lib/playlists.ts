@@ -33,17 +33,27 @@ export function pinSelected(
   playlists: Playlist[],
   matches: Playlist[],
   selectedIds: Iterable<string>,
+  alreadyInIds: Iterable<string> = [],
+  recent: RecentUse[] = [],
 ): Playlist[] {
   const byId = new Map(playlists.map((playlist) => [playlist.id, playlist]));
-  const pinned: Playlist[] = [];
   const pinnedIds = new Set<string>();
-  for (const id of selectedIds) {
-    const playlist = byId.get(id);
-    if (!playlist || pinnedIds.has(id)) continue;
-    pinned.push(playlist);
-    pinnedIds.add(id);
-  }
-  return [...pinned, ...matches.filter((playlist) => !pinnedIds.has(playlist.id))];
+  const take = (ids: Iterable<string>) => {
+    const group: Playlist[] = [];
+    for (const id of ids) {
+      if (pinnedIds.has(id)) continue;
+      const playlist = byId.get(id);
+      if (!playlist) continue;
+      pinnedIds.add(id);
+      group.push(playlist);
+    }
+    return sortPlaylists(group, recent, "recent");
+  };
+  return [
+    ...take(alreadyInIds),
+    ...take(selectedIds),
+    ...matches.filter((playlist) => !pinnedIds.has(playlist.id)),
+  ];
 }
 
 export function notePlaylistCountChanges(previous: Playlist[], next: Playlist[]): Playlist[] {
