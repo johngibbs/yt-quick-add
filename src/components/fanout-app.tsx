@@ -192,11 +192,13 @@ export function FanoutApp() {
   const dismissedMembers = useRef(new Set<string>());
   const contentsLoaded = useRef(false);
   const syncAbortRef = useRef<AbortController | null>(null);
+  const sessionEnded = useRef(false);
   const syncGeneration = useRef(0);
   const resumeTimer = useRef(0);
   const syncPlaylistVideosRef = useRef<(targets: Playlist[], signal: AbortSignal, acceptCounts: boolean) => Promise<void>>(
     async () => {},
   );
+  const loadStoredVideosRef = useRef<() => Promise<void>>(async () => {});
   const videoIdRef = useRef<string | null>(null);
 
   useEffect(() => {
@@ -204,25 +206,33 @@ export function FanoutApp() {
     selectedRef.current = selected;
     videoIdRef.current = video?.id ?? null;
     syncPlaylistVideosRef.current = syncPlaylistVideos;
+    loadStoredVideosRef.current = loadStoredVideos;
   });
 
-  async function rememberPlaylists(payload: {
-    status?: string;
-    channelId?: string | null;
-    channelTitle?: string | null;
-    truncated?: boolean;
-    playlists?: Playlist[];
-  }) {
+  async function rememberPlaylists(
+    payload: {
+      status?: string;
+      channelId?: string | null;
+      channelTitle?: string | null;
+      truncated?: boolean;
+      playlists?: Playlist[];
+    },
+    options?: { reveal?: boolean },
+  ): Promise<Status> {
+    const reveal = options?.reveal !== false;
     const nextPlaylists = notePlaylistCountChanges(
-      playlistsRef.current,
+      reveal ? playlistsRef.current : [],
       Array.isArray(payload.playlists) ? payload.playlists : [],
     );
     playlistsRef.current = nextPlaylists;
     const truncated = payload.truncated === true;
-    setStatus((payload.status as Status) ?? "sample");
+    const nextStatus = (payload.status as Status) ?? "sample";
     setChannelTitle(payload.channelTitle ?? null);
-    setPlaylists(nextPlaylists);
     setListTruncated(truncated);
+    if (reveal) {
+      setStatus(nextStatus);
+      setPlaylists(nextPlaylists);
+    }
     if (payload.status === "connected") {
       const channelId =
         (typeof payload.channelId === "string" && payload.channelId) ||
@@ -238,27 +248,47 @@ export function FanoutApp() {
         };
         setSavedAt(saved.savedAt);
         await writePlaylistCache(saved);
-        return;
+        return nextStatus;
       }
     }
     setSavedAt(null);
+    return nextStatus;
   }
 
-  async function loadPlaylists() {
+  async function loadPlaylists(options?: { reveal?: boolean }): Promise<"ok" | "unauthorized" | "error"> {
     setListError(null);
     const response = await fetch("/api/playlists", { cache: "no-store" });
     const payload = await response.json().catch(() => null);
     if (!response.ok) {
       setListError(payload?.error ?? "Couldn't load playlists.");
       if (response.status === 401) {
+        playlistsRef.current = [];
         setStatus("signed_out");
         setPlaylists([]);
         setSavedAt(null);
         await clearPlaylistCache();
+        return "unauthorized";
       }
-      return;
+      return "error";
     }
-    await rememberPlaylists(payload ?? {});
+    await rememberPlaylists(payload ?? {}, options);
+    return "ok";
+  }
+
+  async function loadStoredVideos() {
+    if (contentsLoaded.current) return;
+    const stored = await readPlaylistVideos();
+    contentsRef.current = stored;
+    videoIndexRef.current = indexPlaylistVideos(
+      [...stored.entries()].map(([playlistId, videoIds]) => ({ playlistId, videoIds, fetchedAt: 0 })),
+    );
+    contentsLoaded.current = true;
+    selectKnownPlaylists(videoIdRef.current);
+  }
+
+  function showPlaylists(nextStatus: Status) {
+    setPlaylists(playlistsRef.current);
+    setStatus(nextStatus);
   }
 
   function selectKnownPlaylists(videoId: string | null) {
@@ -330,6 +360,8 @@ export function FanoutApp() {
           const statusCode = error instanceof PlaylistVideoError ? error.status : 0;
           if (statusCode === 401) {
             queue.length = 0;
+            sessionEnded.current = true;
+            playlistsRef.current = [];
             setStatus("signed_out");
             setPlaylists([]);
             setContentError(message);
@@ -437,43 +469,58 @@ export function FanoutApp() {
 
   useEffect(() => {
     const controller = new AbortController();
+    syncAbortRef.current?.abort();
+    syncAbortRef.current = controller;
+    const signal = controller.signal;
     void (async () => {
-      const sessionResponse = await fetch("/api/session", { cache: "no-store", signal: controller.signal });
+      const sessionResponse = await fetch("/api/session", { cache: "no-store", signal });
       const session = await sessionResponse.json().catch(() => null);
-      if (controller.signal.aborted) return;
+      if (signal.aborted) return;
+      let nextStatus: Status = "sample";
       if (session?.status === "connected") {
         const channelId =
           (typeof session.channelId === "string" && session.channelId) ||
           (typeof session.channelTitle === "string" && session.channelTitle) ||
           "";
         const cached = channelId ? await readPlaylistCache() : null;
-        if (controller.signal.aborted) return;
+        if (signal.aborted) return;
         if (cached && channelId && cached.channelId === channelId) {
           setListError(null);
-          setStatus("connected");
           setChannelTitle(cached.channelTitle || session.channelTitle || null);
-          setPlaylists(cached.playlists);
           setListTruncated(cached.truncated);
           setSavedAt(cached.savedAt);
+          playlistsRef.current = cached.playlists;
+          nextStatus = "connected";
+        }
+      }
+      if (nextStatus !== "connected") {
+        const response = await fetch("/api/playlists", { cache: "no-store", signal });
+        const payload = await response.json().catch(() => null);
+        if (signal.aborted) return;
+        if (!response.ok) {
+          setListError(payload?.error ?? "Couldn't load playlists.");
+          if (response.status === 401) {
+            playlistsRef.current = [];
+            setStatus("signed_out");
+            setPlaylists([]);
+            setSavedAt(null);
+          }
           return;
         }
+        setListError(null);
+        nextStatus = await rememberPlaylists(payload ?? {}, { reveal: false });
       }
-      const response = await fetch("/api/playlists", { cache: "no-store", signal: controller.signal });
-      const payload = await response.json().catch(() => null);
-      if (controller.signal.aborted) return;
-      if (!response.ok) {
-        setListError(payload?.error ?? "Couldn't load playlists.");
-        if (response.status === 401) {
-          setStatus("signed_out");
-          setPlaylists([]);
-          setSavedAt(null);
-        }
-        return;
+      if (signal.aborted) return;
+      if (nextStatus === "connected") {
+        await loadStoredVideosRef.current();
+        if (signal.aborted) return;
+        const missing = playlistsRef.current.filter((playlist) => !contentsRef.current.has(playlist.id));
+        if (missing.length > 0) await syncPlaylistVideosRef.current(missing, signal, false);
       }
-      setListError(null);
-      await rememberPlaylists(payload ?? {});
+      if (signal.aborted || sessionEnded.current) return;
+      showPlaylists(nextStatus);
     })().catch(() => {
-      if (!controller.signal.aborted) setListError("Couldn't load playlists.");
+      if (!signal.aborted) setListError("Couldn't load playlists.");
     });
     return () => controller.abort();
   }, []);
@@ -728,10 +775,25 @@ export function FanoutApp() {
   }
 
   async function refreshAllVideos() {
+    const previous = playlistsRef.current;
+    playlistsRef.current = [];
+    setPlaylists([]);
+    setListError(null);
+    setRowError(null);
+    setStatus("loading");
     const signal = startSyncSignal();
-    await loadPlaylists();
+    const loaded = await loadPlaylists({ reveal: false });
     if (signal.aborted) return;
+    if (loaded !== "ok") {
+      if (loaded === "error") {
+        playlistsRef.current = previous;
+        showPlaylists("connected");
+      }
+      return;
+    }
     await syncPlaylistVideos(playlistsRef.current, signal, true);
+    if (signal.aborted || sessionEnded.current) return;
+    showPlaylists("connected");
   }
 
   const tooMany = selected.size > MAX_PLAYLISTS;
@@ -914,7 +976,7 @@ export function FanoutApp() {
           <div className="flex flex-wrap items-center justify-between gap-2 text-sm">
             <p className="text-muted-foreground" aria-live="polite">
               {status === "loading"
-                ? "Loading playlists…"
+                ? "Loading your playlists…"
                 : `${visible.length} shown · ${selected.size} selected`}
             </p>
             <div className="flex gap-2">
@@ -936,7 +998,7 @@ export function FanoutApp() {
                 <Menu.Trigger
                   className={cn(buttonVariants({ variant: "ghost", size: "sm" }), "h-9 px-2")}
                   aria-label="Refresh options"
-                  disabled={contentSync !== null}
+                  disabled={contentSync !== null || status === "loading"}
                 >
                   <RefreshCw className={contentSync ? "animate-spin" : undefined} />
                   Refresh
@@ -974,7 +1036,7 @@ export function FanoutApp() {
               </Menu.Root>
             </div>
           </div>
-          {contentSync ? (
+          {contentSync && status !== "loading" ? (
             <p className="text-sm text-muted-foreground" aria-live="polite">
               Saving video IDs… {contentSync.done.toLocaleString()} of {contentSync.total.toLocaleString()} playlists.
             </p>
@@ -1001,7 +1063,16 @@ export function FanoutApp() {
         ) : null}
 
         <div className="flex-1 px-2 pb-28 lg:overflow-y-auto lg:pb-4">
-          {status === "loading" ? <SkeletonRows /> : null}
+          {status === "loading" && !listError ? (
+            <div className="px-2 py-4">
+              <p className="text-sm text-muted-foreground" aria-live="polite">
+                {contentSync
+                  ? `Loading your playlists… ${contentSync.done.toLocaleString()} of ${contentSync.total.toLocaleString()} video lists saved.`
+                  : "Loading your playlists…"}
+              </p>
+              <SkeletonRows />
+            </div>
+          ) : null}
           {listError ? (
             <div className="px-2 py-8">
               <Notice tone="warn">{listError}</Notice>
