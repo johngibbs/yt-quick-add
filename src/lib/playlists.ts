@@ -68,6 +68,19 @@ export function acceptPlaylistCount(playlist: Playlist, itemCount: number): Play
   return { ...playlist, itemCount, baselineItemCount: itemCount };
 }
 
+export function recordPlaylistAdditions(playlists: Playlist[], ids: Iterable<string>): Playlist[] {
+  const added = new Set(ids);
+  if (added.size === 0) return playlists;
+  return playlists.map((playlist) => {
+    if (!added.has(playlist.id)) return playlist;
+    return {
+      ...playlist,
+      itemCount: playlist.itemCount + 1,
+      ...(playlist.baselineItemCount === undefined ? {} : { baselineItemCount: playlist.baselineItemCount + 1 }),
+    };
+  });
+}
+
 export function playlistCountChanged(playlist: Playlist): boolean {
   return playlist.baselineItemCount !== undefined && playlist.baselineItemCount !== playlist.itemCount;
 }

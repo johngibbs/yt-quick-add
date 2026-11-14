@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { classifyPlaylistId, filterPlaylists, keptPlaylistSelection, notePlaylistCountChanges, parseRecentUses, pinSelected, rememberRecentUses, sortPlaylists, type Playlist } from "./playlists";
+import { classifyPlaylistId, filterPlaylists, keptPlaylistSelection, notePlaylistCountChanges, parseRecentUses, pinSelected, playlistCountChanged, recordPlaylistAdditions, rememberRecentUses, sortPlaylists, type Playlist } from "./playlists";
 
 const playlists: Playlist[] = [
   { id: "a", title: "Late night jazz", description: "", privacy: "public", itemCount: 12 },
@@ -107,6 +107,31 @@ test("keeps the previous video count when a playlist list is refreshed", () => {
   assert.equal(refreshed[0]?.itemCount, 15);
   assert.equal(refreshed[1]?.baselineItemCount, 4);
   assert.equal(refreshed[2]?.baselineItemCount, 1);
+});
+
+test("counts a successful add so the next playlist refresh has no new diff", () => {
+  const previous = notePlaylistCountChanges(
+    [],
+    [
+      { id: "PLjazz", title: "Jazz", description: "", privacy: "public", itemCount: 12 },
+      { id: "PLcook", title: "Cooking", description: "", privacy: "private", itemCount: 4 },
+    ],
+  );
+  const withDiff = notePlaylistCountChanges(previous, [
+    { id: "PLjazz", title: "Jazz", description: "", privacy: "public", itemCount: 15 },
+    { id: "PLcook", title: "Cooking", description: "", privacy: "private", itemCount: 4 },
+  ]);
+  const added = recordPlaylistAdditions(withDiff, ["PLcook", "missing"]);
+  assert.equal(added[1]?.itemCount, 5);
+  assert.equal(added[1]?.baselineItemCount, 5);
+  assert.equal(added[0]?.itemCount, 15);
+  assert.equal(added[0]?.baselineItemCount, 12);
+  const refreshed = notePlaylistCountChanges(added, [
+    { id: "PLjazz", title: "Jazz", description: "", privacy: "public", itemCount: 15 },
+    { id: "PLcook", title: "Cooking", description: "", privacy: "private", itemCount: 5 },
+  ]);
+  assert.equal(playlistCountChanged(refreshed[1]!), false);
+  assert.equal(playlistCountChanged(refreshed[0]!), true);
 });
 
 test("blocks special YouTube playlists the API cannot edit", () => {

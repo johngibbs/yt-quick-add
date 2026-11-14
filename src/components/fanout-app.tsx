@@ -8,7 +8,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button, buttonVariants } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
-import { filterPlaylists, notePlaylistCountChanges, pinSelected, playlistCountChanged, sortPlaylists, acceptPlaylistCount, keptPlaylistSelection, parseRecentUses, rememberRecentUses, type Playlist, type PlaylistSort, type Privacy, type PrivacyFilter, type RecentUse } from "@/lib/playlists";
+import { filterPlaylists, notePlaylistCountChanges, pinSelected, playlistCountChanged, sortPlaylists, acceptPlaylistCount, keptPlaylistSelection, parseRecentUses, recordPlaylistAdditions, rememberRecentUses, type Playlist, type PlaylistSort, type Privacy, type PrivacyFilter, type RecentUse } from "@/lib/playlists";
 import { clearPlaylistCache, readPlaylistCache, writePlaylistCache, type PlaylistCache } from "@/lib/playlist-cache";
 import { collectPlaylistVideoIds, isRateLimit, PlaylistVideoError } from "@/lib/collect-playlist-videos";
 import { readPlaylistVideos, writePlaylistVideos } from "@/lib/playlist-video-store";
@@ -775,9 +775,19 @@ export function FanoutApp() {
     const succeeded = nextResults.filter((result) => result.status === "added").map((result) => result.playlistId);
     if (video && succeeded.length > 0) {
       for (const playlistId of succeeded) {
+        if (!contentsRef.current.has(playlistId)) continue;
         const existing = contentsRef.current.get(playlistId) ?? [];
         if (existing.includes(video.id)) continue;
         await storePlaylistVideos(playlistId, [...existing, video.id]);
+      }
+      const nextList = recordPlaylistAdditions(playlistsRef.current, succeeded);
+      playlistsRef.current = nextList;
+      setPlaylists(nextList);
+      const cached = await readPlaylistCache();
+      if (cached) {
+        const savedAt = Date.now();
+        await writePlaylistCache({ ...cached, playlists: nextList, savedAt });
+        setSavedAt(savedAt);
       }
       setMemberIds((current) => {
         const next = new Set(current);
