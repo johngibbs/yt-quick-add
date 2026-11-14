@@ -2,13 +2,17 @@
 
 import Image from "next/image";
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
-import { Check, ClipboardPaste, ExternalLink, Moon, RefreshCw, Search, Sun } from "lucide-react";
+import { Check, ChevronDown, ClipboardPaste, ExternalLink, Moon, RefreshCw, Search, Sun } from "lucide-react";
+import { Menu } from "@base-ui/react/menu";
 import { Badge } from "@/components/ui/badge";
-import { Button } from "@/components/ui/button";
+import { Button, buttonVariants } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
 import { filterPlaylists, notePlaylistCountChanges, pinSelected, playlistCountChanged, sortPlaylists, acceptPlaylistCount, type Playlist, type Privacy, type PrivacyFilter } from "@/lib/playlists";
 import { clearPlaylistCache, readPlaylistCache, writePlaylistCache, type PlaylistCache } from "@/lib/playlist-cache";
+import { collectPlaylistVideoIds, PlaylistVideoError } from "@/lib/collect-playlist-videos";
+import { readPlaylistVideos, writePlaylistVideos } from "@/lib/playlist-video-store";
+import { indexPlaylistVideos, playlistsForVideo, replacePlaylistVideos } from "@/lib/playlist-videos";
 import { parseVideoId, watchUrl } from "@/lib/video-id";
 import { cn } from "cn";
 
@@ -148,11 +152,28 @@ export function FanoutApp() {
   const [copied, setCopied] = useState(false);
   const [refreshingId, setRefreshingId] = useState<string | null>(null);
   const [rowError, setRowError] = useState<{ id: string; message: string } | null>(null);
+  const [memberIds, setMemberIds] = useState<Set<string>>(new Set());
+  const [contentSync, setContentSync] = useState<{ done: number; total: number } | null>(null);
+  const [contentError, setContentError] = useState<string | null>(null);
   const linkedUrl = useRef(boot.url);
   const playlistsRef = useRef(playlists);
+  const selectedRef = useRef(selected);
+  const contentsRef = useRef(new Map<string, string[]>());
+  const videoIndexRef = useRef(new Map<string, string[]>());
+  const dismissedMembers = useRef(new Set<string>());
+  const contentsLoaded = useRef(false);
+  const syncAbortRef = useRef<AbortController | null>(null);
+  const syncGeneration = useRef(0);
+  const syncPlaylistVideosRef = useRef<(targets: Playlist[], signal: AbortSignal, acceptCounts: boolean) => Promise<void>>(
+    async () => {},
+  );
+  const videoIdRef = useRef<string | null>(null);
 
   useEffect(() => {
     playlistsRef.current = playlists;
+    selectedRef.current = selected;
+    videoIdRef.current = video?.id ?? null;
+    syncPlaylistVideosRef.current = syncPlaylistVideos;
   });
 
   async function rememberPlaylists(payload: {
@@ -210,6 +231,105 @@ export function FanoutApp() {
     await rememberPlaylists(payload ?? {});
   }
 
+  function selectKnownPlaylists(videoId: string | null) {
+    videoIdRef.current = videoId;
+    if (!videoId) {
+      setMemberIds(new Set());
+      return;
+    }
+    const present = playlistsForVideo(videoIndexRef.current, videoId).filter((id) =>
+      playlistsRef.current.some((playlist) => playlist.id === id),
+    );
+    setMemberIds((current) => {
+      if (current.size === present.length && present.every((id) => current.has(id))) return current;
+      return new Set(present);
+    });
+    if (present.length === 0) return;
+    setSelectedOverride((current) => {
+      const next = new Set(current ?? selectedRef.current);
+      let changed = false;
+      for (const id of present) {
+        if (dismissedMembers.current.has(id) || next.has(id)) continue;
+        next.add(id);
+        changed = true;
+      }
+      return changed ? next : current;
+    });
+  }
+
+  function storePlaylistVideos(playlistId: string, videoIds: string[]) {
+    const previous = contentsRef.current.get(playlistId);
+    contentsRef.current.set(playlistId, videoIds);
+    replacePlaylistVideos(videoIndexRef.current, playlistId, previous, videoIds);
+    selectKnownPlaylists(videoIdRef.current);
+    return writePlaylistVideos({ playlistId, videoIds, fetchedAt: Date.now() });
+  }
+
+  function startSyncSignal() {
+    syncAbortRef.current?.abort();
+    const controller = new AbortController();
+    syncAbortRef.current = controller;
+    return controller.signal;
+  }
+
+  async function syncPlaylistVideos(targets: Playlist[], signal: AbortSignal, acceptCounts: boolean) {
+    const generation = syncGeneration.current + 1;
+    syncGeneration.current = generation;
+    setContentError(null);
+    setContentSync({ done: 0, total: targets.length });
+    const accepted = new Set<string>();
+    let done = 0;
+    const queue = [...targets];
+    try {
+      const workers = Array.from({ length: Math.min(3, Math.max(queue.length, 1)) }, async () => {
+        while (!signal.aborted) {
+          const playlist = queue.shift();
+          if (!playlist) return;
+          try {
+            const videoIds = playlist.itemCount === 0 ? [] : await collectPlaylistVideoIds(playlist.id, signal);
+            if (signal.aborted) return;
+            await storePlaylistVideos(playlist.id, videoIds);
+            if (acceptCounts) accepted.add(playlist.id);
+          } catch (error) {
+            if (signal.aborted || (error instanceof DOMException && error.name === "AbortError")) return;
+            const message = error instanceof Error ? error.message : "Couldn't read a playlist.";
+            const statusCode = error instanceof PlaylistVideoError ? error.status : 0;
+            setContentError(message);
+            if (statusCode === 401 || message.toLowerCase().includes("quota")) {
+              queue.length = 0;
+              if (statusCode === 401) {
+                setStatus("signed_out");
+                setPlaylists([]);
+              }
+              return;
+            }
+          } finally {
+            done += 1;
+            if (syncGeneration.current === generation) setContentSync({ done, total: targets.length });
+          }
+        }
+      });
+      await Promise.all(workers);
+      if (signal.aborted || accepted.size === 0) return;
+      let nextList: Playlist[] = [];
+      setPlaylists((current) => {
+        nextList = current.map((playlist) =>
+          accepted.has(playlist.id) ? acceptPlaylistCount(playlist, playlist.itemCount) : playlist,
+        );
+        playlistsRef.current = nextList;
+        return nextList;
+      });
+      const cached = await readPlaylistCache();
+      if (cached) {
+        const savedAt = Date.now();
+        await writePlaylistCache({ ...cached, playlists: nextList, savedAt });
+        setSavedAt(savedAt);
+      }
+    } finally {
+      if (syncGeneration.current === generation) setContentSync(null);
+    }
+  }
+
   async function refreshPlaylist(id: string) {
     setRefreshingId(id);
     setRowError(null);
@@ -225,6 +345,16 @@ export function FanoutApp() {
       return;
     }
     const fresh = payload.playlist as Playlist;
+    try {
+      const videoIds = fresh.itemCount === 0 ? [] : await collectPlaylistVideoIds(id, new AbortController().signal);
+      await storePlaylistVideos(id, videoIds);
+    } catch (error) {
+      if (!(error instanceof DOMException && error.name === "AbortError")) {
+        setRowError({ id, message: error instanceof Error ? error.message : "Couldn't refresh that playlist." });
+      }
+      setRefreshingId(null);
+      return;
+    }
     let nextList: Playlist[] = [];
     setPlaylists((current) => {
       nextList = current.map((playlist) =>
@@ -314,6 +444,7 @@ export function FanoutApp() {
         }
         setVideoError(null);
         setVideo(payload.video);
+        selectKnownPlaylists(payload.video?.id ?? null);
       })
       .catch(() => {
         if (!controller.signal.aborted) {
@@ -349,6 +480,33 @@ export function FanoutApp() {
     sessionStorage.setItem(DRAFT_SELECTION_KEY, JSON.stringify([...selected]));
   }, [selected, boot.redirectUri]);
 
+  const playlistIdsKey = useMemo(() => playlists.map((playlist) => playlist.id).join("\n"), [playlists]);
+
+  useEffect(() => {
+    if (status !== "connected" || playlistIdsKey.length === 0) return;
+    const controller = new AbortController();
+    syncAbortRef.current?.abort();
+    syncAbortRef.current = controller;
+    const signal = controller.signal;
+    void (async () => {
+      if (!contentsLoaded.current) {
+        const stored = await readPlaylistVideos();
+        if (signal.aborted) return;
+        contentsRef.current = stored;
+        videoIndexRef.current = indexPlaylistVideos(
+          [...stored.entries()].map(([playlistId, videoIds]) => ({ playlistId, videoIds, fetchedAt: 0 })),
+        );
+        contentsLoaded.current = true;
+        selectKnownPlaylists(videoIdRef.current);
+      }
+      if (signal.aborted) return;
+      const missing = playlistsRef.current.filter((playlist) => !contentsRef.current.has(playlist.id));
+      if (missing.length === 0) return;
+      await syncPlaylistVideosRef.current(missing, signal, false);
+    })();
+    return () => controller.abort();
+  }, [status, playlistIdsKey]);
+
   function resetIfNewVideo(nextValue: string) {
     const trimmed = nextValue.trim();
     const nextId = parseVideoId(trimmed);
@@ -356,6 +514,8 @@ export function FanoutApp() {
     if (trimmed === linkedUrl.current.trim()) return;
     if (nextId && previousId && nextId === previousId) return;
     linkedUrl.current = trimmed;
+    dismissedMembers.current = new Set();
+    setMemberIds(new Set());
     setResults(null);
     setActionError(null);
     setSelectedOverride(new Set());
@@ -380,6 +540,7 @@ export function FanoutApp() {
       return;
     }
     setVideo(payload.video);
+    selectKnownPlaylists(payload.video?.id ?? null);
   }
 
   const matches = useMemo(
@@ -395,8 +556,13 @@ export function FanoutApp() {
   function toggle(id: string) {
     setSelectedOverride((current) => {
       const next = new Set(current ?? selected);
-      if (next.has(id)) next.delete(id);
-      else next.add(id);
+      if (next.has(id)) {
+        next.delete(id);
+        dismissedMembers.current.add(id);
+      } else {
+        next.add(id);
+        dismissedMembers.current.delete(id);
+      }
       return next;
     });
     setResults(null);
@@ -441,6 +607,18 @@ export function FanoutApp() {
     const nextResults: Result[] = Array.isArray(payload.results) ? payload.results : [];
     setResults(nextResults);
     const succeeded = nextResults.filter((result) => result.status === "added").map((result) => result.playlistId);
+    if (video && succeeded.length > 0) {
+      for (const playlistId of succeeded) {
+        const existing = contentsRef.current.get(playlistId) ?? [];
+        if (existing.includes(video.id)) continue;
+        await storePlaylistVideos(playlistId, [...existing, video.id]);
+      }
+      setMemberIds((current) => {
+        const next = new Set(current);
+        for (const id of succeeded) next.add(id);
+        return next;
+      });
+    }
     if (succeeded.length > 0) remember(succeeded);
   }
 
@@ -449,6 +627,10 @@ export function FanoutApp() {
     setSelectedOverride(new Set());
     setResults(null);
     setSavedAt(null);
+    contentsRef.current = new Map();
+    videoIndexRef.current = new Map();
+    contentsLoaded.current = false;
+    setMemberIds(new Set());
     await clearPlaylistCache();
     await loadPlaylists();
   }
@@ -468,6 +650,19 @@ export function FanoutApp() {
     } catch {
       setCopied(false);
     }
+  }
+
+  async function refreshChangedVideos() {
+    const signal = startSyncSignal();
+    const targets = playlistsRef.current.filter(playlistCountChanged);
+    await syncPlaylistVideos(targets, signal, true);
+  }
+
+  async function refreshAllVideos() {
+    const signal = startSyncSignal();
+    await loadPlaylists();
+    if (signal.aborted) return;
+    await syncPlaylistVideos(playlistsRef.current, signal, true);
   }
 
   const tooMany = selected.size > MAX_PLAYLISTS;
@@ -668,18 +863,54 @@ export function FanoutApp() {
               >
                 Clear
               </Button>
-              <Button
-                type="button"
-                variant="ghost"
-                size="icon"
-                className="size-9"
-                aria-label="Refresh playlists"
-                onClick={() => void loadPlaylists()}
-              >
-                <RefreshCw />
-              </Button>
+              <Menu.Root>
+                <Menu.Trigger
+                  className={cn(buttonVariants({ variant: "ghost", size: "sm" }), "h-9 px-2")}
+                  aria-label="Refresh options"
+                  disabled={contentSync !== null}
+                >
+                  <RefreshCw className={contentSync ? "animate-spin" : undefined} />
+                  Refresh
+                  <ChevronDown />
+                </Menu.Trigger>
+                <Menu.Portal>
+                  <Menu.Positioner side="bottom" align="end" sideOffset={6} className="z-50">
+                    <Menu.Popup className="min-w-72 rounded-lg border bg-popover p-1 text-sm text-popover-foreground shadow-md outline-none">
+                      <Menu.Item
+                        className="cursor-default rounded-md px-2 py-2 outline-none data-highlighted:bg-muted"
+                        onClick={() => void loadPlaylists()}
+                      >
+                        <span className="block font-medium">Refresh playlist list</span>
+                        <span className="block text-xs text-muted-foreground">Update titles and video counts</span>
+                      </Menu.Item>
+                      <Menu.Item
+                        className="cursor-default rounded-md px-2 py-2 outline-none data-highlighted:bg-muted data-disabled:opacity-50"
+                        disabled={status !== "connected" || playlists.every((playlist) => !playlistCountChanged(playlist))}
+                        onClick={() => void refreshChangedVideos()}
+                      >
+                        <span className="block font-medium">Refresh changed playlists</span>
+                        <span className="block text-xs text-muted-foreground">Re-save video IDs where the count changed</span>
+                      </Menu.Item>
+                      <Menu.Item
+                        className="cursor-default rounded-md px-2 py-2 outline-none data-highlighted:bg-muted data-disabled:opacity-50"
+                        disabled={status !== "connected"}
+                        onClick={() => void refreshAllVideos()}
+                      >
+                        <span className="block font-medium">Refresh all video IDs</span>
+                        <span className="block text-xs text-muted-foreground">Read every playlist from YouTube again</span>
+                      </Menu.Item>
+                    </Menu.Popup>
+                  </Menu.Positioner>
+                </Menu.Portal>
+              </Menu.Root>
             </div>
           </div>
+          {contentSync ? (
+            <p className="text-sm text-muted-foreground" aria-live="polite">
+              Saving video IDs… {contentSync.done.toLocaleString()} of {contentSync.total.toLocaleString()} playlists.
+            </p>
+          ) : null}
+          {contentError ? <Notice tone="warn">{contentError}</Notice> : null}
           {savedAt ? (
             <p className="text-sm text-muted-foreground">
               Saved on this device {formatSavedAt(savedAt)}. Refresh downloads the latest from YouTube.
@@ -766,6 +997,12 @@ export function FanoutApp() {
                                 </span>
                               )}
                               {isRecent ? <span>Recent</span> : null}
+                              {memberIds.has(playlist.id) ? (
+                                <span className="inline-flex items-center gap-1 text-primary">
+                                  <Check className="size-3.5" />
+                                  Already in
+                                </span>
+                              ) : null}
                             </span>
                           </span>
                         </label>

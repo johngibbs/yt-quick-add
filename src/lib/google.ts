@@ -275,6 +275,31 @@ export async function fetchPlaylist(token: string, playlistId: string): Promise<
   };
 }
 
+export async function listPlaylistVideoPage(
+  token: string,
+  playlistId: string,
+  pageToken?: string,
+): Promise<{ videoIds: string[]; nextPageToken: string | null }> {
+  const params = new URLSearchParams({
+    part: "contentDetails",
+    playlistId,
+    maxResults: "50",
+  });
+  if (pageToken) params.set("pageToken", pageToken);
+  const payload = await youtube(`playlistItems?${params.toString()}`, token);
+  const items = (payload as { items?: unknown }).items;
+  const videoIds: string[] = [];
+  if (Array.isArray(items)) {
+    for (const item of items) {
+      if (!item || typeof item !== "object") continue;
+      const videoId = (item as { contentDetails?: { videoId?: unknown } }).contentDetails?.videoId;
+      if (typeof videoId === "string" && videoId) videoIds.push(videoId);
+    }
+  }
+  const next = (payload as { nextPageToken?: unknown }).nextPageToken;
+  return { videoIds, nextPageToken: typeof next === "string" && next ? next : null };
+}
+
 export async function fetchVideo(token: string, videoId: string): Promise<VideoDetails | null> {
   const payload = await youtube(`videos?part=snippet,contentDetails&id=${encodeURIComponent(videoId)}`, token);
   const items = (payload as { items?: unknown }).items;
