@@ -66,6 +66,7 @@ const REASON_MESSAGES: Record<string, string> = {
   forbidden: "You don't have permission to edit this playlist",
   insufficientPermissions: "Reconnect YouTube and allow account access",
   quotaExceeded: "YouTube's daily quota for this app is used up. Try again tomorrow.",
+  rateLimitExceeded: "Too many requests. Slow down a little and try again in a minute.",
   accessNotConfigured: "Enable YouTube Data API v3 on the Google Cloud project for this OAuth client.",
   ACCESS_TOKEN_SCOPE_INSUFFICIENT: "Reconnect YouTube and allow account access",
   authError: "YouTube session expired. Connect again.",

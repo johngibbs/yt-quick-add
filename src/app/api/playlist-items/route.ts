@@ -31,6 +31,12 @@ export async function GET(request: Request) {
     const page = await listPlaylistVideoPage(session.accessToken, playlistId, pageToken || undefined);
     return Response.json(page);
   } catch (error) {
+    if (error instanceof YoutubeError && (error.reason === "rateLimitExceeded" || error.status === 429)) {
+      return Response.json(
+        { error: "Too many requests. Slow down a little and try again in a minute." },
+        { status: 429 },
+      );
+    }
     if (error instanceof YoutubeError && (error.status === 401 || error.reason === "invalidCredentials")) {
       return Response.json({ error: "YouTube session expired. Connect again." }, { status: 401 });
     }

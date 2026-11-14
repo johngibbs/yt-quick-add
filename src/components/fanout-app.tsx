@@ -10,7 +10,7 @@ import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
 import { filterPlaylists, notePlaylistCountChanges, pinSelected, playlistCountChanged, sortPlaylists, acceptPlaylistCount, type Playlist, type Privacy, type PrivacyFilter } from "@/lib/playlists";
 import { clearPlaylistCache, readPlaylistCache, writePlaylistCache, type PlaylistCache } from "@/lib/playlist-cache";
-import { collectPlaylistVideoIds, PlaylistVideoError } from "@/lib/collect-playlist-videos";
+import { collectPlaylistVideoIds, isRateLimit, PlaylistVideoError } from "@/lib/collect-playlist-videos";
 import { readPlaylistVideos, writePlaylistVideos } from "@/lib/playlist-video-store";
 import { indexPlaylistVideos, playlistsForVideo, replacePlaylistVideos } from "@/lib/playlist-videos";
 import { parseVideoId, watchUrl } from "@/lib/video-id";
@@ -52,6 +52,35 @@ const RECENT_KEY = "fanout-recent";
 const DRAFT_URL_KEY = "fanout-draft-url";
 const DRAFT_SELECTION_KEY = "fanout-draft-selection";
 const MAX_PLAYLISTS = 20;
+const VIDEO_SYNC_PAUSE_KEY = "yt-video-sync-pause-until";
+const VIDEO_SYNC_PAUSE_MS = 60_000;
+
+function videoSyncPauseUntil(): number {
+  try {
+    const value = Number(sessionStorage.getItem(VIDEO_SYNC_PAUSE_KEY) || 0);
+    return Number.isFinite(value) ? value : 0;
+  } catch {
+    return 0;
+  }
+}
+
+function pauseVideoSync(): number {
+  const until = Date.now() + VIDEO_SYNC_PAUSE_MS;
+  try {
+    sessionStorage.setItem(VIDEO_SYNC_PAUSE_KEY, String(until));
+  } catch {
+    // The pause still applies for this page load.
+  }
+  return until;
+}
+
+function clearVideoSyncPause() {
+  try {
+    sessionStorage.removeItem(VIDEO_SYNC_PAUSE_KEY);
+  } catch {
+    // Nothing to clear.
+  }
+}
 
 function readRecent(): string[] {
   try {
@@ -164,6 +193,7 @@ export function FanoutApp() {
   const contentsLoaded = useRef(false);
   const syncAbortRef = useRef<AbortController | null>(null);
   const syncGeneration = useRef(0);
+  const resumeTimer = useRef(0);
   const syncPlaylistVideosRef = useRef<(targets: Playlist[], signal: AbortSignal, acceptCounts: boolean) => Promise<void>>(
     async () => {},
   );
@@ -277,39 +307,62 @@ export function FanoutApp() {
     syncGeneration.current = generation;
     setContentError(null);
     setContentSync({ done: 0, total: targets.length });
+    clearVideoSyncPause();
     const accepted = new Set<string>();
     let done = 0;
+    let failed = 0;
     const queue = [...targets];
     try {
-      const workers = Array.from({ length: Math.min(3, Math.max(queue.length, 1)) }, async () => {
-        while (!signal.aborted) {
-          const playlist = queue.shift();
-          if (!playlist) return;
-          try {
-            const videoIds = playlist.itemCount === 0 ? [] : await collectPlaylistVideoIds(playlist.id, signal);
-            if (signal.aborted) return;
-            await storePlaylistVideos(playlist.id, videoIds);
-            if (acceptCounts) accepted.add(playlist.id);
-          } catch (error) {
-            if (signal.aborted || (error instanceof DOMException && error.name === "AbortError")) return;
-            const message = error instanceof Error ? error.message : "Couldn't read a playlist.";
-            const statusCode = error instanceof PlaylistVideoError ? error.status : 0;
+      while (!signal.aborted && queue.length > 0) {
+        const playlist = queue.shift();
+        if (!playlist) break;
+        try {
+          const videoIds = playlist.itemCount === 0 ? [] : await collectPlaylistVideoIds(playlist.id, signal);
+          if (signal.aborted) return;
+          await storePlaylistVideos(playlist.id, videoIds);
+          if (acceptCounts) accepted.add(playlist.id);
+          done += 1;
+          if (syncGeneration.current === generation) setContentSync({ done, total: targets.length });
+          if (queue.length > 0) await new Promise((resolve) => setTimeout(resolve, 200));
+        } catch (error) {
+          if (signal.aborted || (error instanceof DOMException && error.name === "AbortError")) return;
+          const message = error instanceof Error ? error.message : "Couldn't read a playlist.";
+          const statusCode = error instanceof PlaylistVideoError ? error.status : 0;
+          if (statusCode === 401) {
+            queue.length = 0;
+            setStatus("signed_out");
+            setPlaylists([]);
             setContentError(message);
-            if (statusCode === 401 || message.toLowerCase().includes("quota")) {
-              queue.length = 0;
-              if (statusCode === 401) {
-                setStatus("signed_out");
-                setPlaylists([]);
-              }
-              return;
-            }
-          } finally {
-            done += 1;
-            if (syncGeneration.current === generation) setContentSync({ done, total: targets.length });
+            return;
           }
+          if (message.toLowerCase().includes("quota")) {
+            queue.length = 0;
+            setContentError(message);
+            return;
+          }
+          if (isRateLimit(statusCode, message)) {
+            queue.length = 0;
+            pauseVideoSync();
+            setContentError(
+              `Saved video IDs for ${done.toLocaleString()} of ${targets.length.toLocaleString()} playlists. Reading paused for a minute so YouTube isn't overwhelmed. The playlists already saved stay saved.`,
+            );
+            window.clearTimeout(resumeTimer.current);
+            resumeTimer.current = window.setTimeout(() => {
+              const missing = playlistsRef.current.filter((item) => !contentsRef.current.has(item.id));
+              if (missing.length === 0) return;
+              void syncPlaylistVideosRef.current(missing, startSyncSignal(), false);
+            }, VIDEO_SYNC_PAUSE_MS);
+            return;
+          }
+          failed += 1;
+          if (queue.length > 0) await new Promise((resolve) => setTimeout(resolve, 200));
         }
-      });
-      await Promise.all(workers);
+      }
+      if (!signal.aborted && failed > 0) {
+        setContentError(
+          `${failed.toLocaleString()} ${failed === 1 ? "playlist could" : "playlists could"} not be read. The ones already saved stay saved, and the rest will be tried the next time you open the app.`,
+        );
+      }
       if (signal.aborted || accepted.size === 0) return;
       let nextList: Playlist[] = [];
       setPlaylists((current) => {
@@ -500,11 +553,27 @@ export function FanoutApp() {
         selectKnownPlaylists(videoIdRef.current);
       }
       if (signal.aborted) return;
-      const missing = playlistsRef.current.filter((playlist) => !contentsRef.current.has(playlist.id));
-      if (missing.length === 0) return;
-      await syncPlaylistVideosRef.current(missing, signal, false);
+      const missing = () => playlistsRef.current.filter((playlist) => !contentsRef.current.has(playlist.id));
+      const resume = () => {
+        const remaining = missing();
+        if (signal.aborted || remaining.length === 0) return;
+        void syncPlaylistVideosRef.current(remaining, signal, false);
+      };
+      const pauseUntil = videoSyncPauseUntil();
+      if (pauseUntil > Date.now()) {
+        setContentError(
+          "Reading paused for a minute so YouTube isn't overwhelmed. Playlists already saved stay saved.",
+        );
+        window.clearTimeout(resumeTimer.current);
+        resumeTimer.current = window.setTimeout(resume, pauseUntil - Date.now());
+        return;
+      }
+      resume();
     })();
-    return () => controller.abort();
+    return () => {
+      controller.abort();
+      window.clearTimeout(resumeTimer.current);
+    };
   }, [status, playlistIdsKey]);
 
   function resetIfNewVideo(nextValue: string) {

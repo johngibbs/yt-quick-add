@@ -7,6 +7,24 @@ export class PlaylistVideoError extends Error {
   }
 }
 
+export function isRateLimit(status: number, message: string): boolean {
+  if (status === 429) return true;
+  return /too many requests|rate limit|slow down|ratelimitexceeded/i.test(message);
+}
+
+async function readErrorMessage(response: Response): Promise<string> {
+  const text = await response.text().catch(() => "");
+  if (!text) return "Couldn't read that playlist.";
+  try {
+    const payload = JSON.parse(text) as { error?: unknown };
+    if (typeof payload.error === "string" && payload.error.trim()) return payload.error.trim();
+  } catch {
+    // The host sometimes returns plain text instead of JSON.
+  }
+  const compact = text.replace(/\s+/g, " ").trim();
+  return compact.slice(0, 240) || "Couldn't read that playlist.";
+}
+
 export async function collectPlaylistVideoIds(playlistId: string, signal: AbortSignal): Promise<string[]> {
   const ids: string[] = [];
   const seenIds = new Set<string>();
@@ -17,11 +35,11 @@ export async function collectPlaylistVideoIds(playlistId: string, signal: AbortS
     const params = new URLSearchParams({ playlistId });
     if (pageToken) params.set("pageToken", pageToken);
     const response = await fetch(`/api/playlist-items?${params.toString()}`, { cache: "no-store", signal });
-    const payload = await response.json().catch(() => null);
     if (!response.ok) {
-      const message = typeof payload?.error === "string" ? payload.error : "Couldn't read that playlist.";
+      const message = await readErrorMessage(response);
       throw new PlaylistVideoError(response.status, message);
     }
+    const payload = await response.json().catch(() => null);
     if (Array.isArray(payload?.videoIds)) {
       for (const id of payload.videoIds) {
         if (typeof id !== "string" || seenIds.has(id)) continue;
