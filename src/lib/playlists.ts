@@ -67,15 +67,53 @@ export function keptPlaylistSelection(alreadyIn: Iterable<string>, dismissed: It
   return [...alreadyIn].filter((id) => !skipped.has(id));
 }
 
-export function sortPlaylists(playlists: Playlist[], recentIds: string[]): Playlist[] {
-  const rank = new Map(recentIds.map((id, index) => [id, index]));
+export type PlaylistSort = "name-asc" | "name-desc" | "recent" | "recent-name";
+
+export type RecentUse = {
+  id: string;
+  usedAt: number;
+};
+
+export function parseRecentUses(value: unknown): RecentUse[] {
+  if (!Array.isArray(value)) return [];
+  const uses: RecentUse[] = [];
+  for (const item of value) {
+    if (!item || typeof item !== "object") continue;
+    const record = item as { id?: unknown; usedAt?: unknown };
+    if (typeof record.id !== "string" || typeof record.usedAt !== "number" || !Number.isFinite(record.usedAt)) continue;
+    uses.push({ id: record.id, usedAt: record.usedAt });
+  }
+  return uses;
+}
+
+export function rememberRecentUses(previous: RecentUse[], ids: string[], usedAt: number): RecentUse[] {
+  const times = new Map(previous.map((item) => [item.id, item.usedAt]));
+  for (const id of ids) times.set(id, usedAt);
+  return [...times.entries()].map(([id, time]) => ({ id, usedAt: time }));
+}
+
+function byPlaylistName(a: Playlist, b: Playlist): number {
+  return a.title.localeCompare(b.title, undefined, { sensitivity: "base" });
+}
+
+export function sortPlaylists(playlists: Playlist[], recent: RecentUse[], mode: PlaylistSort): Playlist[] {
+  if (mode === "name-asc" || mode === "name-desc") {
+    const direction = mode === "name-desc" ? -1 : 1;
+    return [...playlists].sort((a, b) => byPlaylistName(a, b) * direction);
+  }
+  const usedAt = new Map(recent.map((item) => [item.id, item.usedAt]));
   return [...playlists].sort((a, b) => {
-    const aRank = rank.get(a.id);
-    const bRank = rank.get(b.id);
-    if (aRank !== undefined && bRank !== undefined && aRank !== bRank) return aRank - bRank;
-    if (aRank !== undefined && bRank === undefined) return -1;
-    if (aRank === undefined && bRank !== undefined) return 1;
-    return a.title.localeCompare(b.title, undefined, { sensitivity: "base" });
+    const aTime = usedAt.get(a.id);
+    const bTime = usedAt.get(b.id);
+    const aRecent = aTime !== undefined;
+    const bRecent = bTime !== undefined;
+    if (aRecent && bRecent) {
+      if (mode === "recent" && aTime !== bTime) return bTime - aTime;
+      return byPlaylistName(a, b);
+    }
+    if (aRecent) return -1;
+    if (bRecent) return 1;
+    return byPlaylistName(a, b);
   });
 }
 

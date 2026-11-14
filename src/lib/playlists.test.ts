@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { classifyPlaylistId, filterPlaylists, keptPlaylistSelection, notePlaylistCountChanges, pinSelected, sortPlaylists, type Playlist } from "./playlists";
+import { classifyPlaylistId, filterPlaylists, keptPlaylistSelection, notePlaylistCountChanges, parseRecentUses, pinSelected, rememberRecentUses, sortPlaylists, type Playlist } from "./playlists";
 
 const playlists: Playlist[] = [
   { id: "a", title: "Late night jazz", description: "", privacy: "public", itemCount: 12 },
@@ -24,15 +24,40 @@ test("filters by every word in the title", () => {
   );
 });
 
-test("filters by privacy and sorts recent playlists first", () => {
+test("sorts by name or by last use", () => {
   assert.deepEqual(
     filterPlaylists(playlists, "", "private").map((playlist) => playlist.id),
     ["c", "d"],
   );
+  const recent = [
+    { id: "d", usedAt: 10 },
+    { id: "a", usedAt: 20 },
+  ];
   assert.deepEqual(
-    sortPlaylists(playlists, ["d", "a"]).map((playlist) => playlist.id),
+    sortPlaylists(playlists, recent, "recent").map((playlist) => playlist.id),
+    ["a", "d", "c", "b"],
+  );
+  assert.deepEqual(
+    sortPlaylists(playlists, recent, "recent-name").map((playlist) => playlist.id),
     ["d", "a", "c", "b"],
   );
+  assert.deepEqual(
+    sortPlaylists(playlists, recent, "name-asc").map((playlist) => playlist.id),
+    ["c", "d", "a", "b"],
+  );
+  assert.deepEqual(
+    sortPlaylists(playlists, recent, "name-desc").map((playlist) => playlist.id),
+    ["b", "a", "d", "c"],
+  );
+});
+
+test("ignores a recent list stored without last-used times", () => {
+  assert.deepEqual(parseRecentUses(["d", "a"]), []);
+  assert.deepEqual(parseRecentUses([{ id: "a", usedAt: 5 }]), [{ id: "a", usedAt: 5 }]);
+  assert.deepEqual(rememberRecentUses([{ id: "a", usedAt: 5 }], ["b", "a"], 9), [
+    { id: "a", usedAt: 9 },
+    { id: "b", usedAt: 9 },
+  ]);
 });
 
 test("keeps playlists that already contain the video when the selection is cleared", () => {
@@ -42,7 +67,7 @@ test("keeps playlists that already contain the video when the selection is clear
 });
 
 test("keeps selected playlists ahead of the current search", () => {
-  const matches = sortPlaylists(filterPlaylists(playlists, "cook", "all"), []);
+  const matches = sortPlaylists(filterPlaylists(playlists, "cook", "all"), [], "name-asc");
   assert.deepEqual(
     pinSelected(playlists, matches, ["c", "b"]).map((playlist) => playlist.id),
     ["c", "b", "d"],

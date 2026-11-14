@@ -8,7 +8,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button, buttonVariants } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
-import { filterPlaylists, notePlaylistCountChanges, pinSelected, playlistCountChanged, sortPlaylists, acceptPlaylistCount, keptPlaylistSelection, type Playlist, type Privacy, type PrivacyFilter } from "@/lib/playlists";
+import { filterPlaylists, notePlaylistCountChanges, pinSelected, playlistCountChanged, sortPlaylists, acceptPlaylistCount, keptPlaylistSelection, parseRecentUses, rememberRecentUses, type Playlist, type PlaylistSort, type Privacy, type PrivacyFilter, type RecentUse } from "@/lib/playlists";
 import { clearPlaylistCache, readPlaylistCache, writePlaylistCache, type PlaylistCache } from "@/lib/playlist-cache";
 import { collectPlaylistVideoIds, isRateLimit, PlaylistVideoError } from "@/lib/collect-playlist-videos";
 import { readPlaylistVideos, writePlaylistVideos } from "@/lib/playlist-video-store";
@@ -49,6 +49,7 @@ const PRIVACY_FILTERS: { id: PrivacyFilter; label: string }[] = [
 ];
 
 const RECENT_KEY = "fanout-recent";
+const SORT_KEY = "fanout-sort";
 const DRAFT_URL_KEY = "fanout-draft-url";
 const DRAFT_SELECTION_KEY = "fanout-draft-selection";
 const MAX_PLAYLISTS = 20;
@@ -82,10 +83,26 @@ function clearVideoSyncPause() {
   }
 }
 
-function readRecent(): string[] {
+const SORTS: { id: PlaylistSort; label: string; detail: string; short: string }[] = [
+  { id: "name-asc", label: "Name, A–Z", detail: "One alphabetical list", short: "A–Z" },
+  { id: "name-desc", label: "Name, Z–A", detail: "One reverse alphabetical list", short: "Z–A" },
+  { id: "recent", label: "Recent on top", detail: "Newest use first, then A–Z", short: "Recent" },
+  { id: "recent-name", label: "Recent on top, A–Z", detail: "Recent playlists by name, then A–Z", short: "Recent, A–Z" },
+];
+
+function readSort(): PlaylistSort {
   try {
-    const parsed = JSON.parse(localStorage.getItem(RECENT_KEY) ?? "[]");
-    return Array.isArray(parsed) ? parsed.filter((id) => typeof id === "string").slice(0, 12) : [];
+    const value = localStorage.getItem(SORT_KEY);
+    if (SORTS.some((sort) => sort.id === value)) return value as PlaylistSort;
+  } catch {
+    // The default order is recent playlists first.
+  }
+  return "recent";
+}
+
+function readRecent(): RecentUse[] {
+  try {
+    return parseRecentUses(JSON.parse(localStorage.getItem(RECENT_KEY) ?? "[]"));
   } catch {
     return [];
   }
@@ -94,7 +111,8 @@ function readRecent(): string[] {
 type Boot = {
   authMessage: string | null;
   url: string;
-  recent: string[];
+  recent: RecentUse[];
+  sort: PlaylistSort;
   redirectUri: string;
   dark: boolean;
   selected: string[];
@@ -105,6 +123,7 @@ const EMPTY_BOOT: Boot = {
   authMessage: null,
   url: "",
   recent: [],
+  sort: "recent",
   redirectUri: "",
   dark: false,
   selected: [],
@@ -130,6 +149,7 @@ function readBoot(): Boot {
     authMessage,
     url: shared || sessionStorage.getItem(DRAFT_URL_KEY) || "",
     recent: readRecent(),
+    sort: readSort(),
     redirectUri: `${window.location.origin}/api/auth/callback`,
     dark: document.documentElement.classList.contains("dark"),
     selected,
@@ -163,8 +183,10 @@ export function FanoutApp() {
   const bootSelected = useMemo(() => new Set(boot.selected), [boot.selected]);
   const [selectedOverride, setSelectedOverride] = useState<Set<string> | null>(null);
   const selected = selectedOverride ?? bootSelected;
-  const [recentOverride, setRecentOverride] = useState<string[] | null>(null);
+  const [recentOverride, setRecentOverride] = useState<RecentUse[] | null>(null);
   const recent = recentOverride ?? boot.recent;
+  const [sortOverride, setSortOverride] = useState<PlaylistSort | null>(null);
+  const sort = sortOverride ?? boot.sort;
   const [urlOverride, setUrlOverride] = useState<string | null>(null);
   const url = urlOverride ?? boot.url;
   const [video, setVideo] = useState<Video | null>(null);
@@ -679,8 +701,8 @@ export function FanoutApp() {
   }
 
   const matches = useMemo(
-    () => sortPlaylists(filterPlaylists(playlists, query, privacy), recent),
-    [playlists, query, privacy, recent],
+    () => sortPlaylists(filterPlaylists(playlists, query, privacy), recent, sort),
+    [playlists, query, privacy, recent, sort],
   );
   const visible = useMemo(
     () => pinSelected(playlists, matches, selected),
@@ -711,9 +733,19 @@ export function FanoutApp() {
   }
 
   function remember(ids: string[]) {
-    const next = [...ids, ...readRecent().filter((id) => !ids.includes(id))].slice(0, 12);
+    const next = rememberRecentUses(readRecent(), ids, Date.now());
     localStorage.setItem(RECENT_KEY, JSON.stringify(next));
     setRecentOverride(next);
+  }
+
+  function clearRecents() {
+    localStorage.removeItem(RECENT_KEY);
+    setRecentOverride([]);
+  }
+
+  function chooseSort(next: PlaylistSort) {
+    localStorage.setItem(SORT_KEY, next);
+    setSortOverride(next);
   }
 
   async function addToPlaylists() {
@@ -1016,6 +1048,44 @@ export function FanoutApp() {
                 : `${visible.length} shown · ${selected.size} selected`}
             </p>
             <div className="flex gap-2">
+              <Menu.Root>
+                <Menu.Trigger
+                  className={cn(buttonVariants({ variant: "ghost", size: "sm" }), "h-9 px-2")}
+                  aria-label="Sort playlists"
+                >
+                  {SORTS.find((item) => item.id === sort)?.short}
+                  <ChevronDown />
+                </Menu.Trigger>
+                <Menu.Portal>
+                  <Menu.Positioner side="bottom" align="end" sideOffset={6} className="z-50">
+                    <Menu.Popup className="min-w-72 rounded-lg border bg-popover p-1 text-sm text-popover-foreground shadow-md outline-none">
+                      {SORTS.map((item) => (
+                        <Menu.Item
+                          key={item.id}
+                          className="cursor-default rounded-md px-2 py-2 outline-none data-highlighted:bg-muted"
+                          onClick={() => chooseSort(item.id)}
+                        >
+                          <span className="flex items-start gap-2">
+                            <Check className={cn("mt-0.5 size-4", sort === item.id ? "opacity-100" : "opacity-0")} />
+                            <span>
+                              <span className="block font-medium">{item.label}</span>
+                              <span className="block text-xs text-muted-foreground">{item.detail}</span>
+                            </span>
+                          </span>
+                        </Menu.Item>
+                      ))}
+                      <Menu.Item
+                        className="mt-1 cursor-default rounded-md border-t px-2 py-2 outline-none data-highlighted:bg-muted data-disabled:opacity-50"
+                        disabled={recent.length === 0}
+                        onClick={clearRecents}
+                      >
+                        <span className="block font-medium">Clear recent labels</span>
+                        <span className="block text-xs text-muted-foreground">Remove last-used times. Selections stay.</span>
+                      </Menu.Item>
+                    </Menu.Popup>
+                  </Menu.Positioner>
+                </Menu.Portal>
+              </Menu.Root>
               <Button
                 type="button"
                 variant="ghost"
@@ -1136,7 +1206,7 @@ export function FanoutApp() {
             {status !== "loading" && !listError
               ? visible.map((playlist) => {
                   const checked = selected.has(playlist.id) || keptSelection.has(playlist.id);
-                  const isRecent = recent.includes(playlist.id);
+                  const isRecent = recent.some((item) => item.id === playlist.id);
                   return (
                     <li key={playlist.id} className="[content-visibility:auto] [contain-intrinsic-size:auto_4.5rem]">
                       <div className="flex items-center">
