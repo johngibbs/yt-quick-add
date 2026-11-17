@@ -12,7 +12,7 @@ import { filterPlaylists, notePlaylistCountChanges, pinSelected, playlistCountCh
 import { clearPlaylistCache, readPlaylistCache, writePlaylistCache, type PlaylistCache } from "@/lib/playlist-cache";
 import { collectPlaylistVideoIds, isRateLimit, PlaylistVideoError } from "@/lib/collect-playlist-videos";
 import { readPlaylistVideos, writePlaylistVideos } from "@/lib/playlist-video-store";
-import { indexPlaylistVideos, playlistsForVideo, replacePlaylistVideos } from "@/lib/playlist-videos";
+import { indexPlaylistVideos, playlistsForVideo, replacePlaylistVideos, separateExistingPlaylists } from "@/lib/playlist-videos";
 import { parseVideoId, watchUrl } from "@/lib/video-id";
 import { cn } from "cn";
 
@@ -754,44 +754,68 @@ export function FanoutApp() {
     setActionError(null);
     setResults(null);
     const playlistIds = [...selected];
-    const response = await fetch("/api/add", {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ url: video.id, playlistIds }),
-    });
-    const payload = await response.json().catch(() => null);
-    setAdding(false);
-    if (!response.ok) {
-      setActionError(payload?.error ?? "Couldn't add that video.");
-      if (response.status === 401) {
-        setStatus("signed_out");
-        setPlaylists([]);
-        setSetupOverride(true);
+    const { pending, already } = separateExistingPlaylists(playlistIds, memberIds);
+    const known = new Set(already);
+    let remote: Result[] = [];
+    if (pending.length > 0) {
+      const response = await fetch("/api/add", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ url: video.id, playlistIds: pending }),
+      });
+      const payload = await response.json().catch(() => null);
+      if (!response.ok) {
+        setAdding(false);
+        setActionError(payload?.error ?? "Couldn't add that video.");
+        if (response.status === 401) {
+          setStatus("signed_out");
+          setPlaylists([]);
+          setSetupOverride(true);
+        }
+        return;
       }
-      return;
+      remote = Array.isArray(payload.results) ? payload.results : [];
     }
-    const nextResults: Result[] = Array.isArray(payload.results) ? payload.results : [];
+    setAdding(false);
+    const remoteById = new Map(remote.map((result) => [result.playlistId, result]));
+    const nextResults: Result[] = playlistIds.map((playlistId) => {
+      if (known.has(playlistId)) {
+        return { playlistId, status: "already", message: "Already in this playlist" };
+      }
+      return (
+        remoteById.get(playlistId) ?? {
+          playlistId,
+          status: "failed",
+          message: "Couldn't add that video.",
+        }
+      );
+    });
     setResults(nextResults);
     const succeeded = nextResults.filter((result) => result.status === "added").map((result) => result.playlistId);
-    if (video && succeeded.length > 0) {
-      for (const playlistId of succeeded) {
+    const present = nextResults
+      .filter((result) => result.status === "added" || result.status === "already")
+      .map((result) => result.playlistId);
+    if (present.length > 0) {
+      for (const playlistId of present) {
         if (!contentsRef.current.has(playlistId)) continue;
         const existing = contentsRef.current.get(playlistId) ?? [];
         if (existing.includes(video.id)) continue;
         await storePlaylistVideos(playlistId, [...existing, video.id]);
       }
-      const nextList = recordPlaylistAdditions(playlistsRef.current, succeeded);
-      playlistsRef.current = nextList;
-      setPlaylists(nextList);
-      const cached = await readPlaylistCache();
-      if (cached) {
-        const savedAt = Date.now();
-        await writePlaylistCache({ ...cached, playlists: nextList, savedAt });
-        setSavedAt(savedAt);
+      if (succeeded.length > 0) {
+        const nextList = recordPlaylistAdditions(playlistsRef.current, succeeded);
+        playlistsRef.current = nextList;
+        setPlaylists(nextList);
+        const cached = await readPlaylistCache();
+        if (cached) {
+          const savedAt = Date.now();
+          await writePlaylistCache({ ...cached, playlists: nextList, savedAt });
+          setSavedAt(savedAt);
+        }
       }
       setMemberIds((current) => {
         const next = new Set(current);
-        for (const id of succeeded) next.add(id);
+        for (const id of present) next.add(id);
         return next;
       });
     }

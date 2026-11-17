@@ -343,7 +343,53 @@ export async function fetchOEmbed(videoId: string): Promise<VideoDetails | null>
   };
 }
 
+function videoIdFromPlaylistItem(item: unknown): string | null {
+  if (!item || typeof item !== "object") return null;
+  const record = item as {
+    contentDetails?: { videoId?: unknown };
+    snippet?: { resourceId?: { videoId?: unknown } };
+  };
+  if (typeof record.contentDetails?.videoId === "string" && record.contentDetails.videoId) {
+    return record.contentDetails.videoId;
+  }
+  if (typeof record.snippet?.resourceId?.videoId === "string" && record.snippet.resourceId.videoId) {
+    return record.snippet.resourceId.videoId;
+  }
+  return null;
+}
+
+async function playlistContainsVideo(token: string, playlistId: string, videoId: string): Promise<boolean> {
+  const params = new URLSearchParams({
+    part: "contentDetails,snippet",
+    playlistId,
+    videoId,
+    maxResults: "5",
+  });
+  const payload = await youtube(`playlistItems?${params.toString()}`, token);
+  const items = (payload as { items?: unknown }).items;
+  if (!Array.isArray(items)) return false;
+  return items.some((item) => videoIdFromPlaylistItem(item) === videoId);
+}
+
+function alreadyInPlaylist(error: YoutubeError): boolean {
+  return error.reason === "videoAlreadyInPlaylist" || error.reason === "duplicate" || error.status === 409;
+}
+
 async function insertVideo(token: string, playlistId: string, videoId: string): Promise<AddOutcome> {
+  try {
+    // playlistItems.insert adds another copy when the video is already there.
+    if (await playlistContainsVideo(token, playlistId, videoId)) {
+      return { playlistId, status: "already", message: "Already in this playlist" };
+    }
+  } catch (error) {
+    // A list call that cannot find the video still leaves room to insert.
+    // Any other lookup failure stops here so a missed check cannot add a copy.
+    if (!(error instanceof YoutubeError) || error.reason !== "videoNotFound") {
+      const message = error instanceof YoutubeError ? error.message : "Couldn't reach YouTube";
+      return { playlistId, status: "failed", message };
+    }
+  }
+
   try {
     await youtube("playlistItems?part=snippet", token, {
       method: "POST",
@@ -357,8 +403,8 @@ async function insertVideo(token: string, playlistId: string, videoId: string): 
     });
     return { playlistId, status: "added", message: "Added" };
   } catch (error) {
-    if (error instanceof YoutubeError && error.reason === "videoAlreadyInPlaylist") {
-      return { playlistId, status: "already", message: error.message };
+    if (error instanceof YoutubeError && alreadyInPlaylist(error)) {
+      return { playlistId, status: "already", message: "Already in this playlist" };
     }
     if (error instanceof YoutubeError) {
       return { playlistId, status: "failed", message: error.message };
