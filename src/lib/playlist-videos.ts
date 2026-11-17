@@ -48,3 +48,16 @@ export function replacePlaylistVideos(
 export function playlistsForVideo(index: Map<string, string[]>, videoId: string): string[] {
   return index.get(videoId) ?? [];
 }
+
+export function separateExistingPlaylists(
+  playlistIds: readonly string[],
+  memberIds: ReadonlySet<string>,
+): { pending: string[]; already: string[] } {
+  const pending: string[] = [];
+  const already: string[] = [];
+  for (const playlistId of playlistIds) {
+    if (memberIds.has(playlistId)) already.push(playlistId);
+    else pending.push(playlistId);
+  }
+  return { pending, already };
+}
