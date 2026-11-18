@@ -700,26 +700,14 @@ export function FanoutApp() {
     selectKnownPlaylists(payload.video?.id ?? null);
   }
 
-  const hasPlaylistChanges = playlists.some(playlistCountChanged);
-  const activeFilter: PlaylistFilter = listFilter === "modified" && !hasPlaylistChanges ? "all" : listFilter;
   const matches = useMemo(
-    () => sortPlaylists(filterPlaylists(playlists, query, activeFilter), recent, sort),
-    [playlists, query, activeFilter, recent, sort],
+    () => sortPlaylists(filterPlaylists(playlists, query, listFilter), recent, sort),
+    [playlists, query, listFilter, recent, sort],
   );
   const visible = useMemo(
-    () =>
-      pinSelected(
-        activeFilter === "modified" ? matches : playlists,
-        matches,
-        selected,
-        keptPlaylistSelection(memberIds, dismissedMembers.current),
-        recent,
-      ),
-    [playlists, matches, selected, memberIds, recent, activeFilter],
+    () => pinSelected(playlists, matches, selected, keptPlaylistSelection(memberIds, dismissedMembers.current), recent),
+    [playlists, matches, selected, memberIds, recent],
   );
-  useEffect(() => {
-    if (listFilter === "modified" && !hasPlaylistChanges) setListFilter("all");
-  }, [listFilter, hasPlaylistChanges]);
   const titles = useMemo(() => new Map(playlists.map((playlist) => [playlist.id, playlist.title])), [playlists]);
 
   function toggle(id: string) {
@@ -1077,9 +1065,9 @@ export function FanoutApp() {
                 key={filter.id}
                 type="button"
                 size="sm"
-                variant={activeFilter === filter.id ? "default" : "outline"}
+                variant={listFilter === filter.id ? "default" : "outline"}
                 className="h-9 rounded-full px-3"
-                aria-pressed={activeFilter === filter.id}
+                aria-pressed={listFilter === filter.id}
                 onClick={() => setListFilter(filter.id)}
               >
                 {filter.label}
@@ -1088,10 +1076,9 @@ export function FanoutApp() {
             <Button
               type="button"
               size="sm"
-              variant={activeFilter === "modified" ? "default" : "outline"}
+              variant={listFilter === "modified" ? "default" : "outline"}
               className="h-9 rounded-full px-3"
-              aria-pressed={activeFilter === "modified"}
-              disabled={!hasPlaylistChanges}
+              aria-pressed={listFilter === "modified"}
               onClick={() => setListFilter("modified")}
             >
               Modified
@@ -1254,7 +1241,7 @@ export function FanoutApp() {
                   ? "Create them on YouTube, then refresh this list."
                   : query.trim()
                     ? `Nothing in the list is named “${query.trim()}”.`
-                    : activeFilter === "modified"
+                    : listFilter === "modified"
                       ? "No playlists have a changed video count."
                       : "No playlists with that privacy."
               }
