@@ -10,6 +10,7 @@ export type Playlist = {
 };
 
 export type PrivacyFilter = "all" | Privacy;
+export type PlaylistFilter = PrivacyFilter | "modified";
 
 export function normalizeSearch(value: string): string {
   return value.toLowerCase().normalize("NFD").replace(/\p{M}/gu, "");
@@ -18,11 +19,15 @@ export function normalizeSearch(value: string): string {
 export function filterPlaylists(
   playlists: Playlist[],
   query: string,
-  privacy: PrivacyFilter,
+  filter: PlaylistFilter,
 ): Playlist[] {
   const terms = normalizeSearch(query).trim().split(/\s+/).filter(Boolean);
   return playlists.filter((playlist) => {
-    if (privacy !== "all" && playlist.privacy !== privacy) return false;
+    if (filter === "modified") {
+      if (!playlistCountChanged(playlist)) return false;
+    } else if (filter !== "all" && playlist.privacy !== filter) {
+      return false;
+    }
     if (terms.length === 0) return true;
     const haystack = normalizeSearch(playlist.title);
     return terms.every((term) => haystack.includes(term));
