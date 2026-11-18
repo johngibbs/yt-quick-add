@@ -9,6 +9,28 @@ const playlists: Playlist[] = [
   { id: "d", title: "Cooking backups", description: "", privacy: "private", itemCount: 2 },
 ];
 
+test("filters to playlists whose video count changed", () => {
+  const listed = notePlaylistCountChanges([], playlists);
+  const refreshed = notePlaylistCountChanges(listed, [
+    { ...playlists[0]!, itemCount: 20 },
+    playlists[1]!,
+    { ...playlists[2]!, itemCount: 3 },
+    playlists[3]!,
+  ]);
+  assert.deepEqual(
+    filterPlaylists(refreshed, "", "modified").map((playlist) => playlist.id),
+    ["a", "c"],
+  );
+  assert.deepEqual(
+    filterPlaylists(refreshed, "jazz", "modified").map((playlist) => playlist.id),
+    ["a"],
+  );
+  assert.deepEqual(
+    filterPlaylists(listed, "", "modified").map((playlist) => playlist.id),
+    [],
+  );
+});
+
 test("filters by every word in the title", () => {
   assert.deepEqual(
     filterPlaylists(playlists, "jazz drum", "all").map((playlist) => playlist.id),
