@@ -8,10 +8,11 @@ import { Badge } from "@/components/ui/badge";
 import { Button, buttonVariants } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
-import { filterPlaylists, notePlaylistCountChanges, pinSelected, playlistCountChanged, sortPlaylists, acceptPlaylistCount, keptPlaylistSelection, parseRecentUses, recordPlaylistAdditions, rememberRecentUses, type Playlist, type PlaylistFilter, type PlaylistSort, type Privacy, type PrivacyFilter, type RecentUse } from "@/lib/playlists";
+import { filterPlaylists, notePlaylistCountChanges, pinSelected, playlistCountChanged, sortPlaylists, acceptPlaylistCount, duplicateGroups, keptPlaylistSelection, parseRecentUses, planMerge, recordCopiedVideos, recordPlaylistAdditions, rememberRecentUses, removePlaylists, videosToCopy, type DuplicateGroup, type MergePlan, type Playlist, type PlaylistFilter, type PlaylistSort, type Privacy, type PrivacyFilter, type RecentUse } from "@/lib/playlists";
 import { clearPlaylistCache, readPlaylistCache, writePlaylistCache, type PlaylistCache } from "@/lib/playlist-cache";
 import { collectPlaylistVideoIds, isRateLimit, PlaylistVideoError } from "@/lib/collect-playlist-videos";
-import { readPlaylistVideos, writePlaylistVideos } from "@/lib/playlist-video-store";
+import { deletePlaylistVideos, readPlaylistVideos, writePlaylistVideos } from "@/lib/playlist-video-store";
+import { SAMPLE_PLAYLIST_VIDEOS } from "@/lib/sample-playlists";
 import { indexPlaylistVideos, playlistsForVideo, replacePlaylistVideos, separateExistingPlaylists } from "@/lib/playlist-videos";
 import { parseVideoId, watchUrl } from "@/lib/video-id";
 import { cn } from "cn";
@@ -53,6 +54,7 @@ const SORT_KEY = "fanout-sort";
 const DRAFT_URL_KEY = "fanout-draft-url";
 const DRAFT_SELECTION_KEY = "fanout-draft-selection";
 const MAX_PLAYLISTS = 20;
+const COPY_BATCH = 4;
 const VIDEO_SYNC_PAUSE_KEY = "yt-video-sync-pause-until";
 const VIDEO_SYNC_PAUSE_MS = 60_000;
 
@@ -203,6 +205,10 @@ export function FanoutApp() {
   const [copied, setCopied] = useState(false);
   const [refreshingId, setRefreshingId] = useState<string | null>(null);
   const [rowError, setRowError] = useState<{ id: string; message: string } | null>(null);
+  const [mergePlanRequest, setMergePlanRequest] = useState<MergePlan | null>(null);
+  const [merging, setMerging] = useState(false);
+  const [mergeProgress, setMergeProgress] = useState<string | null>(null);
+  const [mergeNote, setMergeNote] = useState<string | null>(null);
   const [memberIds, setMemberIds] = useState<Set<string>>(new Set());
   const [contentSync, setContentSync] = useState<{ done: number; total: number } | null>(null);
   const [contentError, setContentError] = useState<string | null>(null);
@@ -466,12 +472,15 @@ export function FanoutApp() {
     setPlaylists((current) => {
       nextList = current.map((playlist) =>
         playlist.id === id
-          ? acceptPlaylistCount(
+            ? acceptPlaylistCount(
               {
                 ...playlist,
                 title: fresh.title,
                 description: fresh.description,
                 privacy: fresh.privacy,
+                ...(fresh.publishedAt || playlist.publishedAt
+                  ? { publishedAt: fresh.publishedAt ?? playlist.publishedAt }
+                  : {}),
               },
               fresh.itemCount,
             )
@@ -700,9 +709,14 @@ export function FanoutApp() {
     selectKnownPlaylists(payload.video?.id ?? null);
   }
 
+  const duplicateMode = listFilter === "duplicates";
+  const groups = useMemo(
+    () => (duplicateMode ? duplicateGroups(filterPlaylists(playlists, query, "duplicates")) : []),
+    [duplicateMode, playlists, query],
+  );
   const matches = useMemo(
-    () => sortPlaylists(filterPlaylists(playlists, query, listFilter), recent, sort),
-    [playlists, query, listFilter, recent, sort],
+    () => (duplicateMode ? [] : sortPlaylists(filterPlaylists(playlists, query, listFilter), recent, sort)),
+    [duplicateMode, playlists, query, listFilter, recent, sort],
   );
   const visible = useMemo(
     () => pinSelected(playlists, matches, selected, keptPlaylistSelection(memberIds, dismissedMembers.current), recent),
@@ -878,6 +892,166 @@ export function FanoutApp() {
     await syncPlaylistVideos(playlistsRef.current, signal, true);
     if (signal.aborted || sessionEnded.current) return;
     showPlaylists("connected");
+  }
+
+  async function persistPlaylists(next: Playlist[]) {
+    playlistsRef.current = next;
+    setPlaylists(next);
+    const cached = await readPlaylistCache();
+    if (!cached) return;
+    const savedAt = Date.now();
+    await writePlaylistCache({ ...cached, playlists: next, savedAt });
+    setSavedAt(savedAt);
+  }
+
+  function askMerge(group: DuplicateGroup) {
+    const videos = new Map<string, readonly string[] | undefined>();
+    for (const playlist of group.playlists) {
+      videos.set(
+        playlist.id,
+        status === "sample" ? SAMPLE_PLAYLIST_VIDEOS[playlist.id] : contentsRef.current.get(playlist.id),
+      );
+    }
+    const plan = planMerge(group, videos);
+    if (!plan || merging) return;
+    setMergeNote(null);
+    setMergePlanRequest(plan);
+  }
+
+  async function runMerge(plan: MergePlan) {
+    if (merging) return;
+    setMergePlanRequest(null);
+    setMerging(true);
+    setMergeNote(null);
+    const started = playlistsRef.current;
+    const deleted = new Set<string>();
+    let added = 0;
+    const checkpoint = async (present: string[] | null) => {
+      if (present && status !== "sample") await storePlaylistVideos(plan.target.id, present);
+      const next = removePlaylists(recordCopiedVideos(started, plan.target.id, added), deleted);
+      await persistPlaylists(next);
+      if (deleted.size > 0) {
+        setSelectedOverride((current) => {
+          const selection = new Set(current ?? selectedRef.current);
+          for (const id of deleted) selection.delete(id);
+          return selection;
+        });
+      }
+    };
+    try {
+      if (status === "sample") {
+        const present = new Set(SAMPLE_PLAYLIST_VIDEOS[plan.target.id] ?? []);
+        for (const source of plan.sources) {
+          for (const id of videosToCopy(SAMPLE_PLAYLIST_VIDEOS[source.id] ?? [], present)) {
+            present.add(id);
+            added += 1;
+          }
+          deleted.add(source.id);
+        }
+        await checkpoint([...present]);
+        setMergeNote(`Sample merge. ${plan.target.title} kept the videos, and nothing changed on YouTube.`);
+        return;
+      }
+
+      setMergeProgress(`Reading “${plan.target.title}”…`);
+      const targetIds = plan.target.itemCount === 0 ? [] : await collectPlaylistVideoIds(plan.target.id, new AbortController().signal);
+      const present = new Set(targetIds);
+      await storePlaylistVideos(plan.target.id, targetIds);
+      for (let index = 0; index < plan.sources.length; index += 1) {
+        const source = plan.sources[index]!;
+        setMergeProgress(
+          `Copying playlist ${index + 1} of ${plan.sources.length} onto the oldest…`,
+        );
+        const sourceIds = source.itemCount === 0 ? [] : await collectPlaylistVideoIds(source.id, new AbortController().signal);
+        const pending = videosToCopy(sourceIds, present);
+        for (let offset = 0; offset < pending.length; offset += COPY_BATCH) {
+          const batch = pending.slice(offset, offset + COPY_BATCH);
+          setMergeProgress(
+            `Copying playlist ${index + 1} of ${plan.sources.length}… ${Math.min(offset + batch.length, pending.length)} of ${pending.length} videos.`,
+          );
+          const response = await fetch("/api/playlists/merge", {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify({ action: "copy", targetId: plan.target.id, videoIds: batch }),
+          });
+          const payload = await response.json().catch(() => null);
+          if (!response.ok) {
+            await checkpoint([...present]);
+            setMergeNote(payload?.error ?? "Couldn't copy those videos. Nothing was deleted.");
+            if (response.status === 401) {
+              setStatus("signed_out");
+              setPlaylists([]);
+            }
+            return;
+          }
+          const results = Array.isArray(payload?.results) ? payload.results : [];
+          for (const result of results) {
+            if (!result || typeof result.videoId !== "string") continue;
+            if (result.status === "added") {
+              present.add(result.videoId);
+              added += 1;
+            } else if (result.status === "already") {
+              present.add(result.videoId);
+            }
+          }
+          if (payload?.stopped) {
+            await checkpoint([...present]);
+            const reason =
+              payload.stopped === "quota"
+                ? "YouTube's daily quota for this app is used up. Run the merge again tomorrow to finish."
+                : payload.stopped === "rate"
+                  ? "YouTube asked for a pause. Run the merge again in a minute to finish."
+                  : "A video could not be copied. Nothing further was deleted.";
+            setMergeNote(
+              added > 0
+                ? `Copied ${added} ${added === 1 ? "video" : "videos"} onto the oldest playlist. ${reason}`
+                : reason,
+            );
+            return;
+          }
+        }
+        setMergeProgress(`Deleting “${source.title}”…`);
+        const response = await fetch("/api/playlists/merge", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ action: "delete", playlistId: source.id }),
+        });
+        const payload = await response.json().catch(() => null);
+        if (!response.ok || payload?.deleted !== true) {
+          await checkpoint([...present]);
+          setMergeNote(
+            payload?.error
+              ? `Copied the videos onto the oldest playlist. ${payload.error}`
+              : `Copied the videos onto the oldest playlist. “${source.title}” is still there because it could not be deleted.`,
+          );
+          if (response.status === 401) {
+            setStatus("signed_out");
+            setPlaylists([]);
+          }
+          return;
+        }
+        deleted.add(source.id);
+        const previous = contentsRef.current.get(source.id);
+        contentsRef.current.delete(source.id);
+        replacePlaylistVideos(videoIndexRef.current, source.id, previous, []);
+        await deletePlaylistVideos(source.id).catch(() => undefined);
+        await checkpoint([...present]);
+      }
+      setMergeNote(
+        `Kept the oldest “${plan.target.title}” and deleted ${deleted.size} newer ${deleted.size === 1 ? "playlist" : "playlists"}.`,
+      );
+    } catch (error) {
+      if (error instanceof DOMException && error.name === "AbortError") return;
+      const detail = error instanceof Error ? error.message : "Couldn't finish that merge.";
+      setMergeNote(
+        added > 0
+          ? `Copied ${added} ${added === 1 ? "video" : "videos"} onto the oldest playlist. ${detail} Nothing further was deleted.`
+          : `${detail} Nothing was deleted.`,
+      );
+    } finally {
+      setMergeProgress(null);
+      setMerging(false);
+    }
   }
 
   const tooMany = selected.size > MAX_PLAYLISTS;
@@ -1083,12 +1257,24 @@ export function FanoutApp() {
             >
               Modified
             </Button>
+            <Button
+              type="button"
+              size="sm"
+              variant={listFilter === "duplicates" ? "default" : "outline"}
+              className="h-9 rounded-full px-3"
+              aria-pressed={listFilter === "duplicates"}
+              onClick={() => setListFilter("duplicates")}
+            >
+              Duplicates
+            </Button>
           </div>
           <div className="flex flex-wrap items-center justify-between gap-2 text-sm">
             <p className="text-muted-foreground" aria-live="polite">
               {status === "loading"
                 ? "Loading your playlists…"
-                : `${visible.length} shown · ${selected.size} selected`}
+                : duplicateMode
+                  ? `${groups.length} duplicate ${groups.length === 1 ? "name" : "names"} · oldest first`
+                  : `${visible.length} shown · ${selected.size} selected`}
             </p>
             <div className="flex gap-2">
               <Button
@@ -1106,6 +1292,7 @@ export function FanoutApp() {
                 <Menu.Trigger
                   className={cn(buttonVariants({ variant: "ghost", size: "sm" }), "h-9 px-2")}
                   aria-label="Sort playlists"
+                  disabled={duplicateMode}
                 >
                   {SORTS.find((item) => item.id === sort)?.short}
                   <ChevronDown />
@@ -1158,7 +1345,7 @@ export function FanoutApp() {
                         onClick={() => void loadPlaylists()}
                       >
                         <span className="block font-medium">Refresh playlist list</span>
-                        <span className="block text-xs text-muted-foreground">Update titles and video counts</span>
+                        <span className="block text-xs text-muted-foreground">Update titles, video counts, and creation dates</span>
                       </Menu.Item>
                       <Menu.Item
                         className="cursor-default rounded-md px-2 py-2 outline-none data-highlighted:bg-muted data-disabled:opacity-50"
@@ -1233,7 +1420,17 @@ export function FanoutApp() {
               body="Only playlists that already exist on the channel you sign in with show up here."
             />
           ) : null}
-          {status !== "loading" && status !== "signed_out" && !listError && visible.length === 0 ? (
+          {mergeProgress ? (
+            <p className="px-2 pt-3 text-sm text-muted-foreground" aria-live="polite">
+              {mergeProgress}
+            </p>
+          ) : null}
+          {mergeNote ? (
+            <div className="px-2 pt-3">
+              <Notice onDismiss={() => setMergeNote(null)}>{mergeNote}</Notice>
+            </div>
+          ) : null}
+          {status !== "loading" && status !== "signed_out" && !listError && (duplicateMode ? groups.length === 0 : visible.length === 0) ? (
             <EmptyState
               title={playlists.length === 0 ? "No playlists on this channel yet" : "No playlists match"}
               body={
@@ -1243,12 +1440,22 @@ export function FanoutApp() {
                     ? `Nothing in the list is named “${query.trim()}”.`
                     : listFilter === "modified"
                       ? "No playlists have a changed video count."
-                      : "No playlists with that privacy."
+                      : listFilter === "duplicates"
+                        ? "No playlists share a name."
+                        : "No playlists with that privacy."
               }
             />
           ) : null}
+          {duplicateMode ? (
+            <DuplicateList
+              groups={groups}
+              merging={merging}
+              recent={recent}
+              onMerge={askMerge}
+            />
+          ) : null}
           <ul className="divide-y divide-border">
-            {status !== "loading" && !listError
+            {status !== "loading" && !listError && !duplicateMode
               ? visible.map((playlist) => {
                   const checked = selected.has(playlist.id) || keptSelection.has(playlist.id);
                   const isRecent = recent.some((item) => item.id === playlist.id);
@@ -1284,6 +1491,7 @@ export function FanoutApp() {
                                   {playlist.itemCount} {playlist.itemCount === 1 ? "video" : "videos"}
                                 </span>
                               )}
+                              {playlist.publishedAt ? <span>Created {formatCreatedAt(playlist.publishedAt)}</span> : null}
                               {isRecent ? <span>Recent</span> : null}
                               {memberIds.has(playlist.id) ? (
                                 <span className="inline-flex items-center gap-1 text-primary">
@@ -1331,6 +1539,14 @@ export function FanoutApp() {
           />
         </div>
       </section>
+      {mergePlanRequest ? (
+        <MergeDialog
+          plan={mergePlanRequest}
+          sample={status === "sample"}
+          onCancel={() => setMergePlanRequest(null)}
+          onConfirm={() => void runMerge(mergePlanRequest)}
+        />
+      ) : null}
     </div>
   );
 }
@@ -1546,6 +1762,133 @@ function Results({
           </li>
         ))}
       </ul>
+    </div>
+  );
+}
+
+function formatCreatedAt(publishedAt: string): string {
+  const time = Date.parse(publishedAt);
+  if (!Number.isFinite(time)) return publishedAt;
+  return new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric", year: "numeric" }).format(time);
+}
+
+function DuplicateList({
+  groups,
+  merging,
+  recent,
+  onMerge,
+}: {
+  groups: DuplicateGroup[];
+  merging: boolean;
+  recent: RecentUse[];
+  onMerge: (group: DuplicateGroup) => void;
+}) {
+  if (groups.length === 0) return null;
+  return (
+    <div className="flex flex-col">
+      {groups.map((group) => {
+        const ready = group.playlists.every((playlist) => playlist.publishedAt && Number.isFinite(Date.parse(playlist.publishedAt)));
+        return (
+          <section key={group.title} className="border-b border-border">
+            <div className="flex items-center gap-3 px-2 py-2">
+              <div className="min-w-0 flex-1">
+                <p className="truncate text-base font-medium">{group.title}</p>
+                <p className="text-xs text-muted-foreground">
+                  {group.playlists.length} playlists · oldest first
+                </p>
+              </div>
+              <Button
+                type="button"
+                size="sm"
+                className="h-9 shrink-0"
+                disabled={merging || !ready}
+                onClick={() => onMerge(group)}
+              >
+                Merge
+              </Button>
+            </div>
+            {!ready ? (
+              <p className="px-2 pb-2 text-xs text-muted-foreground">
+                Refresh the playlist list to load creation dates before merging.
+              </p>
+            ) : null}
+            <ul>
+              {group.playlists.map((playlist, index) => {
+                const isRecent = recent.some((item) => item.id === playlist.id);
+                return (
+                  <li key={playlist.id} className="px-2 py-2">
+                    <p className="truncate text-sm font-medium">{playlist.title}</p>
+                    <p className="mt-0.5 flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+                      {index === 0 && ready ? <span className="text-primary">Oldest</span> : null}
+                      <Badge variant="outline" className="h-5 px-1.5 font-normal">
+                        {privacyLabel(playlist.privacy)}
+                      </Badge>
+                      <span>
+                        {playlist.itemCount} {playlist.itemCount === 1 ? "video" : "videos"}
+                      </span>
+                      {playlist.publishedAt ? <span>Created {formatCreatedAt(playlist.publishedAt)}</span> : <span>Date unknown</span>}
+                      {isRecent ? <span>Recent</span> : null}
+                    </p>
+                  </li>
+                );
+              })}
+            </ul>
+          </section>
+        );
+      })}
+    </div>
+  );
+}
+
+function MergeDialog({
+  plan,
+  sample,
+  onCancel,
+  onConfirm,
+}: {
+  plan: MergePlan;
+  sample: boolean;
+  onCancel: () => void;
+  onConfirm: () => void;
+}) {
+  const created = plan.target.publishedAt ? formatCreatedAt(plan.target.publishedAt) : "an unknown date";
+  const upperBound = plan.sources.reduce((sum, playlist) => sum + playlist.itemCount, 0);
+  const counts =
+    plan.copyCount === null
+      ? `Video lists for these playlists are not all saved on this device. Up to ${upperBound} ${upperBound === 1 ? "video" : "videos"} will be copied. Videos already on the oldest playlist are skipped.`
+      : plan.copyCount === 0
+        ? "Every video is already on the oldest playlist. The newer playlists will be deleted."
+        : `${plan.copyCount} ${plan.copyCount === 1 ? "video" : "videos"} will be copied. ${plan.skipCount ?? 0} ${plan.skipCount === 1 ? "is" : "are"} already on the oldest playlist.`;
+  return (
+    <div className="fixed inset-0 z-[80] flex items-end justify-center overflow-y-auto bg-black/40 p-4 sm:items-center">
+      <div role="dialog" aria-modal="true" aria-labelledby="merge-title" className="my-auto w-full max-w-md rounded-xl border bg-popover p-4 text-popover-foreground shadow-lg">
+        <h2 id="merge-title" className="text-lg font-medium">
+          Merge {plan.title}
+        </h2>
+        <div className="mt-2 space-y-2 text-sm text-muted-foreground">
+          <p>
+            Keep the oldest playlist, created {created}. It is {privacyLabel(plan.target.privacy).toLowerCase()} and has {plan.target.itemCount} {plan.target.itemCount === 1 ? "video" : "videos"}.
+          </p>
+          <p>
+            Append {plan.sources.length} newer {plan.sources.length === 1 ? "playlist" : "playlists"} in creation order, then delete them.
+          </p>
+          <p>{counts}</p>
+          {plan.privacyWarning ? <p>{plan.privacyWarning}</p> : null}
+          {sample ? (
+            <p>This is a sample. Nothing changes on YouTube.</p>
+          ) : (
+            <p>Each copied video spends YouTube quota. A large merge can stop when the daily limit runs out. A playlist is deleted only after its videos have been copied. This cannot be undone.</p>
+          )}
+        </div>
+        <div className="mt-4 flex justify-end gap-2">
+          <Button type="button" variant="outline" className="h-10" onClick={onCancel}>
+            Cancel
+          </Button>
+          <Button type="button" variant="destructive" className="h-10" onClick={onConfirm}>
+            Merge
+          </Button>
+        </div>
+      </div>
     </div>
   );
 }
