@@ -33,6 +33,9 @@ export function parsePlaylistCache(value: unknown): PlaylistCache | null {
         privacy: playlist.privacy,
         itemCount: typeof playlist.itemCount === "number" ? playlist.itemCount : 0,
         ...(typeof playlist.baselineItemCount === "number" ? { baselineItemCount: playlist.baselineItemCount } : {}),
+        ...(typeof playlist.publishedAt === "string" && Number.isFinite(Date.parse(playlist.publishedAt))
+          ? { publishedAt: new Date(playlist.publishedAt).toISOString() }
+          : {}),
       });
   }
   return {

@@ -185,6 +185,33 @@ function asPrivacy(value: unknown): Privacy {
   return "private";
 }
 
+function publishedAtFrom(value: unknown): string | undefined {
+  if (typeof value !== "string") return undefined;
+  const time = Date.parse(value);
+  if (!Number.isFinite(time)) return undefined;
+  return new Date(time).toISOString();
+}
+
+function playlistFromApi(item: unknown): Playlist | null {
+  if (!item || typeof item !== "object") return null;
+  const record = item as {
+    id?: unknown;
+    snippet?: { title?: unknown; description?: unknown; publishedAt?: unknown };
+    contentDetails?: { itemCount?: unknown };
+    status?: { privacyStatus?: unknown };
+  };
+  if (typeof record.id !== "string" || typeof record.snippet?.title !== "string") return null;
+  const publishedAt = publishedAtFrom(record.snippet.publishedAt);
+  return {
+    id: record.id,
+    title: record.snippet.title.slice(0, 300),
+    description: typeof record.snippet.description === "string" ? record.snippet.description.slice(0, 500) : "",
+    privacy: asPrivacy(record.status?.privacyStatus),
+    itemCount: typeof record.contentDetails?.itemCount === "number" ? record.contentDetails.itemCount : 0,
+    ...(publishedAt ? { publishedAt } : {}),
+  };
+}
+
 export async function fetchChannel(token: string): Promise<{ id: string; title: string }> {
   const payload = await youtube("channels?part=snippet&mine=true", token);
   const items = (payload as { items?: unknown }).items;
@@ -219,23 +246,10 @@ export async function listPlaylists(token: string): Promise<{ playlists: Playlis
     const items = (payload as { items?: unknown }).items;
     if (Array.isArray(items)) {
       for (const item of items) {
-        if (!item || typeof item !== "object") continue;
-        const record = item as {
-          id?: unknown;
-          snippet?: { title?: unknown; description?: unknown };
-          contentDetails?: { itemCount?: unknown };
-          status?: { privacyStatus?: unknown };
-        };
-        if (typeof record.id !== "string" || typeof record.snippet?.title !== "string") continue;
-        if (seenIds.has(record.id)) continue;
-        seenIds.add(record.id);
-        playlists.push({
-          id: record.id,
-          title: record.snippet.title.slice(0, 300),
-          description: typeof record.snippet.description === "string" ? record.snippet.description.slice(0, 500) : "",
-          privacy: asPrivacy(record.status?.privacyStatus),
-          itemCount: typeof record.contentDetails?.itemCount === "number" ? record.contentDetails.itemCount : 0,
-        });
+        const playlist = playlistFromApi(item);
+        if (!playlist || seenIds.has(playlist.id)) continue;
+        seenIds.add(playlist.id);
+        playlists.push(playlist);
       }
     }
     const next = (payload as { nextPageToken?: unknown }).nextPageToken;
@@ -259,21 +273,7 @@ export async function fetchPlaylist(token: string, playlistId: string): Promise<
   const payload = await youtube(`playlists?${params.toString()}`, token);
   const items = (payload as { items?: unknown }).items;
   const first = Array.isArray(items) ? items[0] : null;
-  if (!first || typeof first !== "object") return null;
-  const record = first as {
-    id?: unknown;
-    snippet?: { title?: unknown; description?: unknown };
-    contentDetails?: { itemCount?: unknown };
-    status?: { privacyStatus?: unknown };
-  };
-  if (typeof record.id !== "string" || typeof record.snippet?.title !== "string") return null;
-  return {
-    id: record.id,
-    title: record.snippet.title.slice(0, 300),
-    description: typeof record.snippet.description === "string" ? record.snippet.description.slice(0, 500) : "",
-    privacy: asPrivacy(record.status?.privacyStatus),
-    itemCount: typeof record.contentDetails?.itemCount === "number" ? record.contentDetails.itemCount : 0,
-  };
+  return playlistFromApi(first);
 }
 
 export async function listPlaylistVideoPage(
@@ -411,6 +411,30 @@ async function insertVideo(token: string, playlistId: string, videoId: string): 
     }
     return { playlistId, status: "failed", message: "Couldn't reach YouTube" };
   }
+}
+
+export async function copyVideosToPlaylist(
+  token: string,
+  playlistId: string,
+  videoIds: string[],
+): Promise<{
+  results: { videoId: string; status: AddStatus; message: string }[];
+  stopped: "quota" | "rate" | "failed" | null;
+}> {
+  const results: { videoId: string; status: AddStatus; message: string }[] = [];
+  for (const videoId of videoIds) {
+    const outcome = await insertVideo(token, playlistId, videoId);
+    results.push({ videoId, status: outcome.status, message: outcome.message });
+    if (outcome.status !== "failed") continue;
+    if (outcome.message === REASON_MESSAGES.quotaExceeded) return { results, stopped: "quota" };
+    if (outcome.message === REASON_MESSAGES.rateLimitExceeded) return { results, stopped: "rate" };
+    return { results, stopped: "failed" };
+  }
+  return { results, stopped: null };
+}
+
+export async function deletePlaylist(token: string, playlistId: string): Promise<void> {
+  await youtube(`playlists?id=${encodeURIComponent(playlistId)}`, token, { method: "DELETE" });
 }
 
 export async function addVideoToPlaylists(

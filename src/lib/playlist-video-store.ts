@@ -24,6 +24,16 @@ export async function readPlaylistVideoEntries(): Promise<PlaylistVideos[]> {
   }
 }
 
+export async function deletePlaylistVideos(playlistId: string): Promise<void> {
+  const db = await openDb();
+  await new Promise<void>((resolve, reject) => {
+    const request = db.transaction(VIDEOS_STORE, "readwrite").objectStore(VIDEOS_STORE).delete(playlistId);
+    request.onsuccess = () => resolve();
+    request.onerror = () => reject(request.error);
+  });
+  db.close();
+}
+
 export async function writePlaylistVideos(entry: PlaylistVideos): Promise<void> {
   const db = await openDb();
   await new Promise<void>((resolve, reject) => {

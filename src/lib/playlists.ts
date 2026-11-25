@@ -7,10 +7,11 @@ export type Playlist = {
   privacy: Privacy;
   itemCount: number;
   baselineItemCount?: number;
+  publishedAt?: string;
 };
 
 export type PrivacyFilter = "all" | Privacy;
-export type PlaylistFilter = PrivacyFilter | "modified";
+export type PlaylistFilter = PrivacyFilter | "modified" | "duplicates";
 
 export function normalizeSearch(value: string): string {
   return value.toLowerCase().normalize("NFD").replace(/\p{M}/gu, "");
@@ -22,9 +23,12 @@ export function filterPlaylists(
   filter: PlaylistFilter,
 ): Playlist[] {
   const terms = normalizeSearch(query).trim().split(/\s+/).filter(Boolean);
+  const duplicateTitles = filter === "duplicates" ? duplicateTitleCounts(playlists) : null;
   return playlists.filter((playlist) => {
     if (filter === "modified") {
       if (!playlistCountChanged(playlist)) return false;
+    } else if (filter === "duplicates") {
+      if ((duplicateTitles?.get(playlist.title.trim()) ?? 0) < 2) return false;
     } else if (filter !== "all" && playlist.privacy !== filter) {
       return false;
     }
@@ -71,6 +75,24 @@ export function notePlaylistCountChanges(previous: Playlist[], next: Playlist[])
 
 export function acceptPlaylistCount(playlist: Playlist, itemCount: number): Playlist {
   return { ...playlist, itemCount, baselineItemCount: itemCount };
+}
+
+export function recordCopiedVideos(playlists: Playlist[], id: string, count: number): Playlist[] {
+  if (count <= 0) return playlists;
+  return playlists.map((playlist) => {
+    if (playlist.id !== id) return playlist;
+    return {
+      ...playlist,
+      itemCount: playlist.itemCount + count,
+      ...(playlist.baselineItemCount === undefined ? {} : { baselineItemCount: playlist.baselineItemCount + count }),
+    };
+  });
+}
+
+export function removePlaylists(playlists: Playlist[], ids: Iterable<string>): Playlist[] {
+  const gone = new Set(ids);
+  if (gone.size === 0) return playlists;
+  return playlists.filter((playlist) => !gone.has(playlist.id));
 }
 
 export function recordPlaylistAdditions(playlists: Playlist[], ids: Iterable<string>): Playlist[] {
@@ -152,4 +174,125 @@ export function classifyPlaylistId(id: string): "ok" | "invalid" | "blocked" {
   if (!PLAYLIST_ID.test(id)) return "invalid";
   if (BLOCKED_PLAYLISTS.has(id)) return "blocked";
   return "ok";
+}
+
+const PRIVACY_RANK: Record<Privacy, number> = { private: 0, unlisted: 1, public: 2 };
+
+export type DuplicateGroup = {
+  title: string;
+  playlists: Playlist[];
+};
+
+export type MergePlan = {
+  title: string;
+  target: Playlist;
+  sources: Playlist[];
+  copyCount: number | null;
+  skipCount: number | null;
+  privacyWarning: string | null;
+};
+
+export function playlistCreatedAt(playlist: Playlist): number | null {
+  if (!playlist.publishedAt) return null;
+  const time = Date.parse(playlist.publishedAt);
+  return Number.isFinite(time) ? time : null;
+}
+
+function duplicateTitleCounts(playlists: Playlist[]): Map<string, number> {
+  const counts = new Map<string, number>();
+  for (const playlist of playlists) {
+    const title = playlist.title.trim();
+    counts.set(title, (counts.get(title) ?? 0) + 1);
+  }
+  return counts;
+}
+
+function comparePlaylistAge(a: Playlist, b: Playlist): number {
+  const aTime = playlistCreatedAt(a);
+  const bTime = playlistCreatedAt(b);
+  if (aTime === null && bTime === null) return a.id.localeCompare(b.id);
+  if (aTime === null) return 1;
+  if (bTime === null) return -1;
+  if (aTime !== bTime) return aTime - bTime;
+  return a.id.localeCompare(b.id);
+}
+
+export function duplicateGroups(playlists: Playlist[]): DuplicateGroup[] {
+  const groups = new Map<string, Playlist[]>();
+  for (const playlist of playlists) {
+    const title = playlist.title.trim();
+    const list = groups.get(title);
+    if (list) list.push(playlist);
+    else groups.set(title, [playlist]);
+  }
+  const result: DuplicateGroup[] = [];
+  for (const members of groups.values()) {
+    if (members.length < 2) continue;
+    const ordered = [...members].sort(comparePlaylistAge);
+    result.push({ title: ordered[0]?.title.trim() ?? "", playlists: ordered });
+  }
+  result.sort((a, b) => a.title.localeCompare(b.title, undefined, { sensitivity: "base" }));
+  return result;
+}
+
+export function videosToCopy(sourceIds: readonly string[], present: ReadonlySet<string>): string[] {
+  const seen = new Set<string>();
+  const pending: string[] = [];
+  for (const id of sourceIds) {
+    if (seen.has(id) || present.has(id)) continue;
+    seen.add(id);
+    pending.push(id);
+  }
+  return pending;
+}
+
+function privacyWarning(target: Playlist, sources: Playlist[]): string | null {
+  if (sources.every((source) => source.privacy === target.privacy)) return null;
+  const opens = sources.some((source) => PRIVACY_RANK[source.privacy] < PRIVACY_RANK[target.privacy]);
+  const visibility = target.privacy === "public" ? "public" : target.privacy === "unlisted" ? "unlisted" : "private";
+  if (opens) {
+    return `Some videos are coming from a more private playlist. They will be part of the ${visibility} playlist that stays.`;
+  }
+  return `The playlists do not all have the same privacy. The one that stays is ${visibility}.`;
+}
+
+export function planMerge(
+  group: DuplicateGroup,
+  videos: ReadonlyMap<string, readonly string[] | undefined>,
+): MergePlan | null {
+  if (group.playlists.length < 2) return null;
+  if (group.playlists.some((playlist) => playlistCreatedAt(playlist) === null)) return null;
+  const [target, ...sources] = group.playlists;
+  if (!target) return null;
+  const known = group.playlists.every((playlist) => videos.get(playlist.id) !== undefined);
+  let copyCount: number | null = null;
+  let skipCount: number | null = null;
+  if (known) {
+    const present = new Set(videos.get(target.id) ?? []);
+    let copy = 0;
+    let skip = 0;
+    for (const source of sources) {
+      const ids = videos.get(source.id) ?? [];
+      const seen = new Set<string>();
+      for (const id of ids) {
+        if (seen.has(id)) continue;
+        seen.add(id);
+        if (present.has(id)) skip += 1;
+        else {
+          copy += 1;
+          present.add(id);
+        }
+      }
+    }
+    copyCount = copy;
+    skipCount = skip;
+  }
+  return {
+    title: group.title,
+    target,
+    sources,
+    copyCount,
+    skipCount,
+    privacyWarning: privacyWarning(target, sources),
+  };
 }

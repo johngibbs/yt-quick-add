@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { classifyPlaylistId, filterPlaylists, keptPlaylistSelection, notePlaylistCountChanges, parseRecentUses, pinSelected, playlistCountChanged, recordPlaylistAdditions, rememberRecentUses, sortPlaylists, type Playlist } from "./playlists";
+import { classifyPlaylistId, duplicateGroups, filterPlaylists, keptPlaylistSelection, notePlaylistCountChanges, parseRecentUses, pinSelected, planMerge, playlistCountChanged, recordCopiedVideos, recordPlaylistAdditions, rememberRecentUses, removePlaylists, sortPlaylists, videosToCopy, type Playlist } from "./playlists";
 
 const playlists: Playlist[] = [
   { id: "a", title: "Late night jazz", description: "", privacy: "public", itemCount: 12 },
@@ -161,4 +161,70 @@ test("blocks special YouTube playlists the API cannot edit", () => {
   assert.equal(classifyPlaylistId("WL"), "blocked");
   assert.equal(classifyPlaylistId("LL"), "blocked");
   assert.equal(classifyPlaylistId("has space"), "invalid");
+});
+
+const duplicates: Playlist[] = [
+  { id: "p3", title: "Jazz", description: "", privacy: "unlisted", itemCount: 2, publishedAt: "2025-01-01T00:00:00.000Z" },
+  { id: "p1", title: "Jazz ", description: "", privacy: "public", itemCount: 4, publishedAt: "2023-01-01T00:00:00.000Z" },
+  { id: "p2", title: "Jazz", description: "", privacy: "private", itemCount: 3, publishedAt: "2024-01-01T00:00:00.000Z" },
+  { id: "solo", title: "jazz", description: "", privacy: "public", itemCount: 1, publishedAt: "2020-01-01T00:00:00.000Z" },
+  { id: "undated", title: "Jazz", description: "", privacy: "public", itemCount: 1 },
+  { id: "g1", title: "Guitar", description: "", privacy: "private", itemCount: 2, publishedAt: "2022-06-01T00:00:00.000Z" },
+  { id: "g2", title: "Guitar", description: "", privacy: "private", itemCount: 2, publishedAt: "2022-05-01T00:00:00.000Z" },
+];
+
+test("groups identical titles from oldest to newest", () => {
+  assert.deepEqual(
+    filterPlaylists(duplicates, "", "duplicates").map((playlist) => playlist.id),
+    ["p3", "p1", "p2", "undated", "g1", "g2"],
+  );
+  assert.deepEqual(
+    filterPlaylists(duplicates, "guitar", "duplicates").map((playlist) => playlist.id),
+    ["g1", "g2"],
+  );
+  const groups = duplicateGroups(filterPlaylists(duplicates, "", "duplicates"));
+  assert.deepEqual(
+    groups.map((group) => [group.title, group.playlists.map((playlist) => playlist.id)]),
+    [
+      ["Guitar", ["g2", "g1"]],
+      ["Jazz", ["p1", "p2", "p3", "undated"]],
+    ],
+  );
+  assert.equal(planMerge(groups[1]!, new Map()), null);
+  const dated = duplicateGroups(duplicates.filter((playlist) => playlist.id !== "undated"));
+  const jazz = dated.find((group) => group.title === "Jazz");
+  assert.ok(jazz);
+  const plan = planMerge(
+    jazz,
+    new Map([
+      ["p1", ["a", "b", "c"]],
+      ["p2", ["b", "d"]],
+      ["p3", ["d", "e"]],
+    ]),
+  );
+  assert.equal(plan?.target.id, "p1");
+  assert.deepEqual(plan?.sources.map((playlist) => playlist.id), ["p2", "p3"]);
+  assert.equal(plan?.copyCount, 2);
+  assert.equal(plan?.skipCount, 2);
+  assert.match(plan?.privacyWarning ?? "", /more private/);
+  const guitar = dated.find((group) => group.title === "Guitar");
+  assert.equal(planMerge(guitar!, new Map([["g2", ["a"]], ["g1", undefined]]))?.copyCount, null);
+  assert.equal(planMerge(guitar!, new Map([["g2", ["a"]], ["g1", ["a"]]]))?.privacyWarning, null);
+  assert.deepEqual(videosToCopy(["a", "b", "a"], new Set(["b"])), ["a"]);
+});
+
+test("records copied videos without marking the playlist modified", () => {
+  const copied = recordCopiedVideos(
+    [{ id: "p1", title: "Jazz", description: "", privacy: "public", itemCount: 4, baselineItemCount: 4 }],
+    "p1",
+    2,
+  );
+  assert.equal(copied[0]?.itemCount, 6);
+  assert.equal(copied[0]?.baselineItemCount, 6);
+  assert.equal(playlistCountChanged(copied[0]!), false);
+  assert.deepEqual(
+    removePlaylists(copied, ["p2", "missing"]).map((playlist) => playlist.id),
+    ["p1"],
+  );
+  assert.deepEqual(removePlaylists(copied, ["p1"]), []);
 });

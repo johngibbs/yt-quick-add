@@ -14,7 +14,7 @@ Without Google OAuth credentials the app loads sample playlists and the add butt
 
 1. Connect the Google account that owns the playlists. The consent screen asks to manage the YouTube account because YouTube has no playlist-only permission. The app uses that access to list playlists and insert one video into the ones you select.
 2. Paste a YouTube link or video id. The app looks up the title, channel, and thumbnail. A share-sheet link works. On a desktop keyboard, press `/` to jump to the name filter.
-3. Narrow the list with the name filter and the privacy chips (All, Public, Unlisted, Private). The name filter is case-insensitive and ignores accents. Every word must appear in the title.
+3. Narrow the list with the name filter and the chips (All, Public, Unlisted, Private, Modified, Duplicates). The name filter is case-insensitive and ignores accents. Every word must appear in the title.
 4. Playlists that already contain this video are checked, labeled **Already in**, and kept at the top. That comes from video ids saved on this device, not from a fresh YouTube lookup on every paste.
 5. Check any other playlists that should receive the video. **Clear selection** removes those extra checks. It leaves **Already in** playlists checked. Uncheck an **Already in** row yourself when this video should stay out of that playlist.
 6. Press **Add to N playlists**. The app sends at most 20 playlists per click, because each insert spends YouTube quota (about 50 units). Add the rest in another click. Each result is marked added, already present, or failed.
@@ -31,6 +31,20 @@ Three groups, top to bottom:
 3. **Everything else that matches** the name filter and privacy chip, in whatever sort is selected.
 
 The first two groups stay on screen even when the name filter would hide them. Their order does not follow the sort menu. The sort menu orders only the third group.
+
+Each row shows when the playlist was created, next to its privacy and video count. A list saved before creation dates were kept has no date until the next **Refresh playlist list**.
+
+**Duplicates** does not use this order. It shows only titles that appear at least twice, after trimming the ends. Capitalization still counts, so “Jazz” and “jazz” stay apart. Groups are A–Z. Inside a group the playlists run from oldest to newest, and the sort menu does not apply.
+
+## Merge duplicate playlists
+
+**Merge** sits on the right of a duplicate group. It is unavailable until every playlist in the group has a creation date.
+
+The oldest playlist stays. Each newer playlist is appended in creation order, and the videos inside a playlist keep their current order. A video already on the oldest playlist is skipped. When every video from a newer playlist has been copied, that playlist is deleted. If YouTube’s daily quota runs out, or a copy fails, the app stops. It does not delete a playlist whose videos are not all copied, and it says what is left unfinished.
+
+The confirm step says how many videos will be copied and how many are already on the oldest playlist when those video lists are saved on this device. It also says when the playlists do not share a privacy setting. Privacy stays with the oldest playlist, so a private playlist merged into a public one puts those videos on the public playlist.
+
+Each copied video spends YouTube quota (about 50 units). The app sends a few videos at a time. In the sample playlist mode, **Merge** only rehearses the flow and does not change a YouTube account.
 
 ## Recent menu
 
@@ -58,7 +72,7 @@ The **Refresh** menu is to the right of the sort menu. It is unavailable while a
 
 | Menu item | What it does |
 | --- | --- |
-| Refresh playlist list | Downloads titles, privacy, and video counts again. It does not re-read the video ids inside each playlist. |
+| Refresh playlist list | Downloads titles, privacy, creation dates, and video counts again. It does not re-read the video ids inside each playlist. |
 | Refresh changed playlists | Re-reads video ids only for playlists whose count changed, then accepts the new counts. Disabled until you are signed in and at least one count differs. |
 | Refresh all video IDs | Downloads the playlist list again, then reads every playlist’s video ids from YouTube and accepts the new counts. This is the heavy option. |
 
