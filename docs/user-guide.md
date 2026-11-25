@@ -40,7 +40,7 @@ Each row shows when the playlist was created, next to its privacy and video coun
 
 **Merge** sits on the right of a duplicate group. It is unavailable until every playlist in the group has a creation date.
 
-The oldest playlist stays. Each newer playlist is appended in creation order, and the videos inside a playlist keep their current order. A video already on the oldest playlist is skipped. When every video from a newer playlist has been copied, that playlist is deleted. If YouTube’s daily quota runs out, or a copy fails, the app stops. It does not delete a playlist whose videos are not all copied, and it says what is left unfinished.
+The oldest playlist stays. Each newer playlist is appended in creation order, and the videos inside a playlist keep their current order. A video already on the oldest playlist is skipped. When every video from a newer playlist has been copied, or skipped because YouTube says that video is no longer available, that playlist is deleted. A video YouTube rejects for any other reason stays uncopied, that newer playlist stays, and the merge continues with the remaining playlists. The note names the video and YouTube’s reason. If the daily quota or the playlist size limit runs out, the merge stops and does not delete a playlist whose videos are not all copied.
 
 The confirm step says how many videos will be copied and how many are already on the oldest playlist when those video lists are saved on this device. It also says when the playlists do not share a privacy setting. Privacy stays with the oldest playlist, so a private playlist merged into a public one puts those videos on the public playlist.
 

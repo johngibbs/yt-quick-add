@@ -170,6 +170,33 @@ function privacyLabel(privacy: Privacy): string {
   return "Private";
 }
 
+function mergeSummary(
+  title: string,
+  added: number,
+  skipped: number,
+  deleted: number,
+  kept: string[],
+  problems: string[],
+): string {
+  const parts: string[] = [];
+  if (deleted > 0) {
+    parts.push(`Kept the oldest “${title}” and deleted ${deleted} newer ${deleted === 1 ? "playlist" : "playlists"}.`);
+  } else if (added > 0) {
+    parts.push(`Copied ${added} ${added === 1 ? "video" : "videos"} onto the oldest “${title}”.`);
+  }
+  if (skipped > 0) {
+    parts.push(`Skipped ${skipped} ${skipped === 1 ? "video" : "videos"} YouTube could not copy.`);
+  }
+  if (kept.length > 0) {
+    const why = [...new Set(problems)].slice(0, 2).join(" ");
+    parts.push(`Left ${kept.map((name) => `“${name}”`).join(", ")} in place${why ? `: ${why}` : ""}.`);
+  } else if (problems.length > 0) {
+    parts.push([...new Set(problems)].slice(-1)[0] ?? "");
+  }
+  if (parts.length === 0) parts.push(`Kept the oldest “${title}”.`);
+  return parts.join(" ");
+}
+
 export function FanoutApp() {
   const [status, setStatus] = useState<Status>("loading");
   const [channelTitle, setChannelTitle] = useState<string | null>(null);
@@ -925,7 +952,10 @@ export function FanoutApp() {
     setMergeNote(null);
     const started = playlistsRef.current;
     const deleted = new Set<string>();
+    const kept: string[] = [];
     let added = 0;
+    let skipped = 0;
+    const problems: string[] = [];
     const checkpoint = async (present: string[] | null) => {
       if (present && status !== "sample") await storePlaylistVideos(plan.target.id, present);
       const next = removePlaylists(recordCopiedVideos(started, plan.target.id, added), deleted);
@@ -959,6 +989,7 @@ export function FanoutApp() {
       await storePlaylistVideos(plan.target.id, targetIds);
       for (let index = 0; index < plan.sources.length; index += 1) {
         const source = plan.sources[index]!;
+        const sourceProblems: string[] = [];
         setMergeProgress(
           `Copying playlist ${index + 1} of ${plan.sources.length} onto the oldest…`,
         );
@@ -990,25 +1021,40 @@ export function FanoutApp() {
             if (result.status === "added") {
               present.add(result.videoId);
               added += 1;
-            } else if (result.status === "already") {
+            } else if (result.status === "already" || result.status === "skipped") {
               present.add(result.videoId);
+              if (result.status === "skipped") skipped += 1;
+            } else if (result.status === "failed") {
+              const message = typeof result.message === "string" ? result.message : "Couldn't copy that video.";
+              sourceProblems.push(`${result.videoId}: ${message}`);
             }
           }
           if (payload?.stopped) {
             await checkpoint([...present]);
+            const detail = sourceProblems.at(-1);
             const reason =
               payload.stopped === "quota"
                 ? "YouTube's daily quota for this app is used up. Run the merge again tomorrow to finish."
                 : payload.stopped === "rate"
                   ? "YouTube asked for a pause. Run the merge again in a minute to finish."
-                  : "A video could not be copied. Nothing further was deleted.";
-            setMergeNote(
-              added > 0
-                ? `Copied ${added} ${added === 1 ? "video" : "videos"} onto the oldest playlist. ${reason}`
-                : reason,
-            );
+                  : payload.stopped === "full"
+                    ? "The oldest playlist already has the maximum number of videos."
+                    : payload.stopped === "auth"
+                      ? "YouTube session expired. Connect again."
+                      : detail ?? "A video could not be copied.";
+            if (payload.stopped === "auth") {
+              setStatus("signed_out");
+              setPlaylists([]);
+            }
+            setMergeNote(mergeSummary(plan.target.title, added, skipped, deleted.size, kept, [...problems, ...sourceProblems, reason]));
             return;
           }
+        }
+        if (sourceProblems.length > 0) {
+          problems.push(...sourceProblems);
+          kept.push(source.title);
+          await checkpoint([...present]);
+          continue;
         }
         setMergeProgress(`Deleting “${source.title}”…`);
         const response = await fetch("/api/playlists/merge", {
@@ -1037,9 +1083,7 @@ export function FanoutApp() {
         await deletePlaylistVideos(source.id).catch(() => undefined);
         await checkpoint([...present]);
       }
-      setMergeNote(
-        `Kept the oldest “${plan.target.title}” and deleted ${deleted.size} newer ${deleted.size === 1 ? "playlist" : "playlists"}.`,
-      );
+      setMergeNote(mergeSummary(plan.target.title, added, skipped, deleted.size, kept, problems));
     } catch (error) {
       if (error instanceof DOMException && error.name === "AbortError") return;
       const detail = error instanceof Error ? error.message : "Couldn't finish that merge.";

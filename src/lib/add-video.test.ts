@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
-import { addVideoToPlaylists } from "./google";
+import { addVideoToPlaylists, copyVideosToPlaylist } from "./google";
 
 const VIDEO = "dQw4w9WgXcQ";
 
@@ -111,5 +111,79 @@ test("does not insert when the playlist lookup fails", async () => {
     assert.equal(results[0]?.status, "failed");
   });
   assert.equal(calls.filter((call) => call.method === "POST").length, 0);
+});
+
+test("skips an unavailable video and keeps copying the rest", async () => {
+  const posts: string[] = [];
+  await withYoutube((call) => {
+    if (call.method === "GET") return jsonResponse({ items: [] });
+    const videoId = JSON.parse(call.body).snippet.resourceId.videoId as string;
+    posts.push(videoId);
+    if (videoId === "bbbbbbbbbbb") {
+      return jsonResponse(
+        { error: { code: 404, errors: [{ reason: "videoNotFound" }] } },
+        404,
+      );
+    }
+    return jsonResponse({ id: "pli-new" });
+  }, async () => {
+    const copied = await copyVideosToPlaylist("token", "PLtarget", ["aaaaaaaaaaa", "bbbbbbbbbbb", "ccccccccccc"]);
+    assert.equal(copied.stopped, null);
+    assert.deepEqual(
+      copied.results.map((result) => result.status),
+      ["added", "skipped", "added"],
+    );
+  });
+  assert.deepEqual(posts, ["aaaaaaaaaaa", "bbbbbbbbbbb", "ccccccccccc"]);
+});
+
+test("keeps copying after one video fails for another reason", async () => {
+  await withYoutube((call) => {
+    if (call.method === "GET") return jsonResponse({ items: [] });
+    const videoId = JSON.parse(call.body).snippet.resourceId.videoId as string;
+    if (videoId === "bbbbbbbbbbb") {
+      return jsonResponse(
+        { error: { code: 400, errors: [{ reason: "invalidValue", message: "Bad video" }] } },
+        400,
+      );
+    }
+    return jsonResponse({ id: "pli-new" });
+  }, async () => {
+    const copied = await copyVideosToPlaylist("token", "PLtarget", ["aaaaaaaaaaa", "bbbbbbbbbbb", "ccccccccccc"]);
+    assert.equal(copied.stopped, null);
+    assert.deepEqual(
+      copied.results.map((result) => [result.videoId, result.status]),
+      [
+        ["aaaaaaaaaaa", "added"],
+        ["bbbbbbbbbbb", "failed"],
+        ["ccccccccccc", "added"],
+      ],
+    );
+    assert.match(copied.results[1]?.message ?? "", /couldn't complete/i);
+  });
+});
+
+test("stops a copy when YouTube rate-limits the account", async () => {
+  const posts: string[] = [];
+  await withYoutube((call) => {
+    if (call.method === "GET") return jsonResponse({ items: [] });
+    const videoId = JSON.parse(call.body).snippet.resourceId.videoId as string;
+    posts.push(videoId);
+    if (videoId === "bbbbbbbbbbb") {
+      return jsonResponse(
+        { error: { code: 403, errors: [{ reason: "userRateLimitExceeded" }] } },
+        403,
+      );
+    }
+    return jsonResponse({ id: "pli-new" });
+  }, async () => {
+    const copied = await copyVideosToPlaylist("token", "PLtarget", ["aaaaaaaaaaa", "bbbbbbbbbbb", "ccccccccccc"]);
+    assert.equal(copied.stopped, "rate");
+    assert.deepEqual(
+      copied.results.map((result) => result.videoId),
+      ["aaaaaaaaaaa", "bbbbbbbbbbb"],
+    );
+  });
+  assert.deepEqual(posts, ["aaaaaaaaaaa", "bbbbbbbbbbb"]);
 });
 });

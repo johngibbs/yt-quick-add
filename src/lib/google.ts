@@ -22,6 +22,7 @@ export type AddOutcome = {
   playlistId: string;
   status: AddStatus;
   message: string;
+  reason?: string;
 };
 
 type TokenBundle = {
@@ -67,6 +68,8 @@ const REASON_MESSAGES: Record<string, string> = {
   insufficientPermissions: "Reconnect YouTube and allow account access",
   quotaExceeded: "YouTube's daily quota for this app is used up. Try again tomorrow.",
   rateLimitExceeded: "Too many requests. Slow down a little and try again in a minute.",
+  userRateLimitExceeded: "Too many requests. Slow down a little and try again in a minute.",
+  playlistContainsMaximumNumberOfVideos: "The oldest playlist already has the maximum number of videos.",
   accessNotConfigured: "Enable YouTube Data API v3 on the Google Cloud project for this OAuth client.",
   ACCESS_TOKEN_SCOPE_INSUFFICIENT: "Reconnect YouTube and allow account access",
   authError: "YouTube session expired. Connect again.",
@@ -386,7 +389,12 @@ async function insertVideo(token: string, playlistId: string, videoId: string): 
     // Any other lookup failure stops here so a missed check cannot add a copy.
     if (!(error instanceof YoutubeError) || error.reason !== "videoNotFound") {
       const message = error instanceof YoutubeError ? error.message : "Couldn't reach YouTube";
-      return { playlistId, status: "failed", message };
+      return {
+        playlistId,
+        status: "failed",
+        message,
+        ...(error instanceof YoutubeError ? { reason: error.reason } : {}),
+      };
     }
   }
 
@@ -407,28 +415,62 @@ async function insertVideo(token: string, playlistId: string, videoId: string): 
       return { playlistId, status: "already", message: "Already in this playlist" };
     }
     if (error instanceof YoutubeError) {
-      return { playlistId, status: "failed", message: error.message };
+      return { playlistId, status: "failed", message: error.message, reason: error.reason };
     }
     return { playlistId, status: "failed", message: "Couldn't reach YouTube" };
   }
+}
+
+const COPY_STOP = {
+  quota: new Set(["quotaExceeded", "dailyLimitExceeded"]),
+  rate: new Set(["rateLimitExceeded", "userRateLimitExceeded"]),
+  full: new Set(["playlistContainsMaximumNumberOfVideos"]),
+  auth: new Set(["authError", "invalidCredentials", "insufficientPermissions", "ACCESS_TOKEN_SCOPE_INSUFFICIENT"]),
+} as const;
+
+export type CopyStop = "quota" | "rate" | "full" | "auth" | "failed" | null;
+
+export type CopyVideoResult = {
+  videoId: string;
+  status: AddStatus | "skipped";
+  message: string;
+};
+
+function copyStop(reason: string | undefined): Exclude<CopyStop, "failed" | null> | null {
+  if (!reason) return null;
+  if (COPY_STOP.quota.has(reason)) return "quota";
+  if (COPY_STOP.rate.has(reason)) return "rate";
+  if (COPY_STOP.full.has(reason)) return "full";
+  if (COPY_STOP.auth.has(reason)) return "auth";
+  return null;
 }
 
 export async function copyVideosToPlaylist(
   token: string,
   playlistId: string,
   videoIds: string[],
-): Promise<{
-  results: { videoId: string; status: AddStatus; message: string }[];
-  stopped: "quota" | "rate" | "failed" | null;
-}> {
-  const results: { videoId: string; status: AddStatus; message: string }[] = [];
+): Promise<{ results: CopyVideoResult[]; stopped: CopyStop }> {
+  const results: CopyVideoResult[] = [];
+  let consecutiveFailures = 0;
   for (const videoId of videoIds) {
-    const outcome = await insertVideo(token, playlistId, videoId);
+    let outcome = await insertVideo(token, playlistId, videoId);
+    if (outcome.status === "failed" && outcome.message === "Couldn't reach YouTube") {
+      outcome = await insertVideo(token, playlistId, videoId);
+    }
+    if (outcome.status === "failed" && outcome.reason === "videoNotFound") {
+      consecutiveFailures = 0;
+      results.push({ videoId, status: "skipped", message: outcome.message });
+      continue;
+    }
     results.push({ videoId, status: outcome.status, message: outcome.message });
-    if (outcome.status !== "failed") continue;
-    if (outcome.message === REASON_MESSAGES.quotaExceeded) return { results, stopped: "quota" };
-    if (outcome.message === REASON_MESSAGES.rateLimitExceeded) return { results, stopped: "rate" };
-    return { results, stopped: "failed" };
+    if (outcome.status !== "failed") {
+      consecutiveFailures = 0;
+      continue;
+    }
+    const stopped = copyStop(outcome.reason);
+    if (stopped) return { results, stopped };
+    consecutiveFailures += 1;
+    if (consecutiveFailures >= 3) return { results, stopped: "failed" };
   }
   return { results, stopped: null };
 }
