@@ -91,14 +91,25 @@ function reasonFrom(body: unknown): string {
   if (!body || typeof body !== "object") return "request_failed";
   const error = (body as { error?: unknown }).error;
   if (!error || typeof error !== "object") return "request_failed";
-  const record = error as { status?: unknown; errors?: unknown };
+  const record = error as { status?: unknown; errors?: unknown; message?: unknown };
   const errors = Array.isArray(record.errors) ? record.errors : [];
   const first = errors[0];
   if (first && typeof first === "object" && typeof (first as { reason?: unknown }).reason === "string") {
     return (first as { reason: string }).reason;
   }
   if (typeof record.status === "string" && /^[A-Za-z0-9_]+$/.test(record.status)) return record.status;
+  if (typeof record.message === "string" && /precondition check failed/i.test(record.message)) return "failedPrecondition";
   return "request_failed";
+}
+
+function apiMessage(body: unknown): string | null {
+  if (!body || typeof body !== "object") return null;
+  const error = (body as { error?: unknown }).error;
+  if (!error || typeof error !== "object") return null;
+  const message = (error as { message?: unknown }).message;
+  if (typeof message !== "string") return null;
+  const compact = message.replace(/\s+/g, " ").trim();
+  return compact ? compact.slice(0, 180) : null;
 }
 
 async function readJson(response: Response): Promise<unknown> {
@@ -179,7 +190,15 @@ async function youtube(path: string, token: string, init?: RequestInit): Promise
     signal: AbortSignal.timeout(12_000),
   });
   const payload = await readJson(response);
-  if (!response.ok) throw new YoutubeError(response.status, reasonFrom(payload));
+  if (!response.ok) {
+    const reason = reasonFrom(payload);
+    const error = new YoutubeError(response.status, reason);
+    if (!REASON_MESSAGES[reason]) {
+      const message = apiMessage(payload);
+      if (message) error.message = message;
+    }
+    throw error;
+  }
   return payload;
 }
 
@@ -378,6 +397,22 @@ function alreadyInPlaylist(error: YoutubeError): boolean {
   return error.reason === "videoAlreadyInPlaylist" || error.reason === "duplicate" || error.status === 409;
 }
 
+const UNAVAILABLE_REASONS = new Set([
+  "videoNotFound",
+  "invalidVideoId",
+  "failedPrecondition",
+  "FAILED_PRECONDITION",
+]);
+
+function mentionsUnavailable(message: string): boolean {
+  return /precondition check failed|video (is )?unavailable|private video|deleted video/i.test(message);
+}
+
+function videoUnavailable(error: YoutubeError): boolean {
+  if (UNAVAILABLE_REASONS.has(error.reason)) return true;
+  return mentionsUnavailable(error.message);
+}
+
 async function insertVideo(token: string, playlistId: string, videoId: string): Promise<AddOutcome> {
   try {
     // playlistItems.insert adds another copy when the video is already there.
@@ -387,14 +422,13 @@ async function insertVideo(token: string, playlistId: string, videoId: string): 
   } catch (error) {
     // A list call that cannot find the video still leaves room to insert.
     // Any other lookup failure stops here so a missed check cannot add a copy.
-    if (!(error instanceof YoutubeError) || error.reason !== "videoNotFound") {
-      const message = error instanceof YoutubeError ? error.message : "Couldn't reach YouTube";
-      return {
-        playlistId,
-        status: "failed",
-        message,
-        ...(error instanceof YoutubeError ? { reason: error.reason } : {}),
-      };
+    if (!(error instanceof YoutubeError)) {
+      return { playlistId, status: "failed", message: "Couldn't reach YouTube" };
+    }
+    // A missing or removed video still has to be tried. playlistItems.insert
+    // rejects private, deleted, and removed videos with "Precondition check failed".
+    if (!videoUnavailable(error)) {
+      return { playlistId, status: "failed", message: error.message, reason: error.reason };
     }
   }
 
@@ -457,9 +491,12 @@ export async function copyVideosToPlaylist(
     if (outcome.status === "failed" && outcome.message === "Couldn't reach YouTube") {
       outcome = await insertVideo(token, playlistId, videoId);
     }
-    if (outcome.status === "failed" && outcome.reason === "videoNotFound") {
+    if (
+      outcome.status === "failed" &&
+      ((outcome.reason && UNAVAILABLE_REASONS.has(outcome.reason)) || mentionsUnavailable(outcome.message))
+    ) {
       consecutiveFailures = 0;
-      results.push({ videoId, status: "skipped", message: outcome.message });
+      results.push({ videoId, status: "skipped", message: "That video isn't available" });
       continue;
     }
     results.push({ videoId, status: outcome.status, message: outcome.message });
