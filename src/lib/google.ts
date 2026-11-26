@@ -69,7 +69,7 @@ const REASON_MESSAGES: Record<string, string> = {
   quotaExceeded: "YouTube's daily quota for this app is used up. Try again tomorrow.",
   rateLimitExceeded: "Too many requests. Slow down a little and try again in a minute.",
   userRateLimitExceeded: "Too many requests. Slow down a little and try again in a minute.",
-  playlistContainsMaximumNumberOfVideos: "The oldest playlist already has the maximum number of videos.",
+  playlistContainsMaximumNumberOfVideos: "This playlist already has the maximum number of videos.",
   accessNotConfigured: "Enable YouTube Data API v3 on the Google Cloud project for this OAuth client.",
   ACCESS_TOKEN_SCOPE_INSUFFICIENT: "Reconnect YouTube and allow account access",
   authError: "YouTube session expired. Connect again.",
