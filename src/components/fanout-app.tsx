@@ -1424,6 +1424,16 @@ export function FanoutApp() {
               Saved on this device {formatSavedAt(savedAt)}. Refresh downloads the latest from YouTube.
             </p>
           ) : null}
+          {mergeProgress ? (
+            <p className="text-sm text-muted-foreground" aria-live="polite">
+              {mergeProgress}
+            </p>
+          ) : null}
+          {mergeNote ? (
+            <div className="max-h-40 overflow-y-auto" aria-live="polite">
+              <Notice onDismiss={() => setMergeNote(null)}>{mergeNote}</Notice>
+            </div>
+          ) : null}
           {listTruncated ? (
             <Notice tone="warn">
               {`Some playlists are not listed. Showing ${playlists.length.toLocaleString()}, and YouTube still had more. This app stops after 5,000.`}
@@ -1463,16 +1473,6 @@ export function FanoutApp() {
               title="Connect YouTube to see your playlists"
               body="Only playlists that already exist on the channel you sign in with show up here."
             />
-          ) : null}
-          {mergeProgress ? (
-            <p className="px-2 pt-3 text-sm text-muted-foreground" aria-live="polite">
-              {mergeProgress}
-            </p>
-          ) : null}
-          {mergeNote ? (
-            <div className="px-2 pt-3">
-              <Notice onDismiss={() => setMergeNote(null)}>{mergeNote}</Notice>
-            </div>
           ) : null}
           {status !== "loading" && status !== "signed_out" && !listError && (duplicateMode ? groups.length === 0 : visible.length === 0) ? (
             <EmptyState
