@@ -187,6 +187,7 @@ export type MergePlan = {
   title: string;
   target: Playlist;
   sources: Playlist[];
+  keepsOldest: boolean;
   copyCount: number | null;
   skipCount: number | null;
   privacyWarning: string | null;
@@ -259,11 +260,13 @@ function privacyWarning(target: Playlist, sources: Playlist[]): string | null {
 export function planMerge(
   group: DuplicateGroup,
   videos: ReadonlyMap<string, readonly string[] | undefined>,
+  targetId?: string,
 ): MergePlan | null {
   if (group.playlists.length < 2) return null;
   if (group.playlists.some((playlist) => playlistCreatedAt(playlist) === null)) return null;
-  const [target, ...sources] = group.playlists;
+  const target = group.playlists.find((playlist) => playlist.id === targetId) ?? group.playlists[0];
   if (!target) return null;
+  const sources = group.playlists.filter((playlist) => playlist.id !== target.id);
   const known = group.playlists.every((playlist) => videos.get(playlist.id) !== undefined);
   let copyCount: number | null = null;
   let skipCount: number | null = null;
@@ -291,6 +294,7 @@ export function planMerge(
     title: group.title,
     target,
     sources,
+    keepsOldest: target.id === group.playlists[0]?.id,
     copyCount,
     skipCount,
     privacyWarning: privacyWarning(target, sources),

@@ -203,10 +203,37 @@ test("groups identical titles from oldest to newest", () => {
     ]),
   );
   assert.equal(plan?.target.id, "p1");
+  assert.equal(plan?.keepsOldest, true);
   assert.deepEqual(plan?.sources.map((playlist) => playlist.id), ["p2", "p3"]);
   assert.equal(plan?.copyCount, 2);
   assert.equal(plan?.skipCount, 2);
   assert.match(plan?.privacyWarning ?? "", /more private/);
+  const intoNewest = planMerge(
+    jazz,
+    new Map([
+      ["p1", ["a", "b", "c"]],
+      ["p2", ["b", "d"]],
+      ["p3", ["d", "e"]],
+    ]),
+    "p3",
+  );
+  assert.equal(intoNewest?.target.id, "p3");
+  assert.equal(intoNewest?.keepsOldest, false);
+  assert.deepEqual(intoNewest?.sources.map((playlist) => playlist.id), ["p1", "p2"]);
+  assert.equal(intoNewest?.copyCount, 3);
+  assert.equal(intoNewest?.skipCount, 2);
+  assert.equal(
+    planMerge(
+      jazz,
+      new Map([
+        ["p1", ["a"]],
+        ["p2", ["a"]],
+        ["p3", ["a"]],
+      ]),
+      "missing",
+    )?.target.id,
+    "p1",
+  );
   const guitar = dated.find((group) => group.title === "Guitar");
   assert.equal(planMerge(guitar!, new Map([["g2", ["a"]], ["g1", undefined]]))?.copyCount, null);
   assert.equal(planMerge(guitar!, new Map([["g2", ["a"]], ["g1", ["a"]]]))?.privacyWarning, null);

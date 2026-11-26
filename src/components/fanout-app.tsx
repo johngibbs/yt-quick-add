@@ -171,29 +171,29 @@ function privacyLabel(privacy: Privacy): string {
 }
 
 function mergeSummary(
-  title: string,
+  kept: string,
   added: number,
   skipped: number,
   deleted: number,
-  kept: string[],
+  left: string[],
   problems: string[],
 ): string {
   const parts: string[] = [];
   if (deleted > 0) {
-    parts.push(`Kept the oldest “${title}” and deleted ${deleted} newer ${deleted === 1 ? "playlist" : "playlists"}.`);
+    parts.push(`Kept ${kept} and deleted ${deleted} other ${deleted === 1 ? "playlist" : "playlists"}.`);
   } else if (added > 0) {
-    parts.push(`Copied ${added} ${added === 1 ? "video" : "videos"} onto the oldest “${title}”.`);
+    parts.push(`Copied ${added} ${added === 1 ? "video" : "videos"} onto ${kept}.`);
   }
   if (skipped > 0) {
     parts.push(`Skipped ${skipped} ${skipped === 1 ? "video" : "videos"} YouTube could not copy.`);
   }
-  if (kept.length > 0) {
+  if (left.length > 0) {
     const why = [...new Set(problems)].slice(0, 2).join(" ");
-    parts.push(`Left ${kept.map((name) => `“${name}”`).join(", ")} in place${why ? `: ${why}` : ""}.`);
+    parts.push(`Left ${left.map((name) => `“${name}”`).join(", ")} in place${why ? `: ${why}` : ""}.`);
   } else if (problems.length > 0) {
     parts.push([...new Set(problems)].slice(-1)[0] ?? "");
   }
-  if (parts.length === 0) parts.push(`Kept the oldest “${title}”.`);
+  if (parts.length === 0) parts.push(`Kept ${kept}.`);
   return parts.join(" ");
 }
 
@@ -233,6 +233,7 @@ export function FanoutApp() {
   const [refreshingId, setRefreshingId] = useState<string | null>(null);
   const [rowError, setRowError] = useState<{ id: string; message: string } | null>(null);
   const [mergePlanRequest, setMergePlanRequest] = useState<MergePlan | null>(null);
+  const [mergeTargets, setMergeTargets] = useState<Record<string, string>>({});
   const [merging, setMerging] = useState(false);
   const [mergeProgress, setMergeProgress] = useState<string | null>(null);
   const [mergeNote, setMergeNote] = useState<string | null>(null);
@@ -939,7 +940,7 @@ export function FanoutApp() {
         status === "sample" ? SAMPLE_PLAYLIST_VIDEOS[playlist.id] : contentsRef.current.get(playlist.id),
       );
     }
-    const plan = planMerge(group, videos);
+    const plan = planMerge(group, videos, mergeTargets[group.title]);
     if (!plan || merging) return;
     setMergeNote(null);
     setMergePlanRequest(plan);
@@ -979,7 +980,7 @@ export function FanoutApp() {
           deleted.add(source.id);
         }
         await checkpoint([...present]);
-        setMergeNote(`Sample merge. ${plan.target.title} kept the videos, and nothing changed on YouTube.`);
+        setMergeNote(`Sample merge kept ${keptPhrase(plan)}. Nothing changed on YouTube.`);
         return;
       }
 
@@ -991,7 +992,7 @@ export function FanoutApp() {
         const source = plan.sources[index]!;
         const sourceProblems: string[] = [];
         setMergeProgress(
-          `Copying playlist ${index + 1} of ${plan.sources.length} onto the oldest…`,
+          `Copying playlist ${index + 1} of ${plan.sources.length} onto ${keptPhrase(plan)}…`,
         );
         const sourceIds = source.itemCount === 0 ? [] : await collectPlaylistVideoIds(source.id, new AbortController().signal);
         const pending = videosToCopy(sourceIds, present);
@@ -1038,7 +1039,7 @@ export function FanoutApp() {
                 : payload.stopped === "rate"
                   ? "YouTube asked for a pause. Run the merge again in a minute to finish."
                   : payload.stopped === "full"
-                    ? "The oldest playlist already has the maximum number of videos."
+                    ? "The playlist you are keeping already has the maximum number of videos."
                     : payload.stopped === "auth"
                       ? "YouTube session expired. Connect again."
                       : detail ?? "A video could not be copied.";
@@ -1046,7 +1047,7 @@ export function FanoutApp() {
               setStatus("signed_out");
               setPlaylists([]);
             }
-            setMergeNote(mergeSummary(plan.target.title, added, skipped, deleted.size, kept, [...problems, ...sourceProblems, reason]));
+            setMergeNote(mergeSummary(keptPhrase(plan), added, skipped, deleted.size, kept, [...problems, ...sourceProblems, reason]));
             return;
           }
         }
@@ -1067,8 +1068,8 @@ export function FanoutApp() {
           await checkpoint([...present]);
           setMergeNote(
             payload?.error
-              ? `Copied the videos onto the oldest playlist. ${payload.error}`
-              : `Copied the videos onto the oldest playlist. “${source.title}” is still there because it could not be deleted.`,
+              ? `Copied the videos onto ${keptPhrase(plan)}. ${payload.error}`
+              : `Copied the videos onto ${keptPhrase(plan)}. “${source.title}” is still there because it could not be deleted.`,
           );
           if (response.status === 401) {
             setStatus("signed_out");
@@ -1083,13 +1084,13 @@ export function FanoutApp() {
         await deletePlaylistVideos(source.id).catch(() => undefined);
         await checkpoint([...present]);
       }
-      setMergeNote(mergeSummary(plan.target.title, added, skipped, deleted.size, kept, problems));
+      setMergeNote(mergeSummary(keptPhrase(plan), added, skipped, deleted.size, kept, problems));
     } catch (error) {
       if (error instanceof DOMException && error.name === "AbortError") return;
       const detail = error instanceof Error ? error.message : "Couldn't finish that merge.";
       setMergeNote(
         added > 0
-          ? `Copied ${added} ${added === 1 ? "video" : "videos"} onto the oldest playlist. ${detail} Nothing further was deleted.`
+          ? `Copied ${added} ${added === 1 ? "video" : "videos"} onto ${keptPhrase(plan)}. ${detail} Nothing further was deleted.`
           : `${detail} Nothing was deleted.`,
       );
     } finally {
@@ -1495,6 +1496,8 @@ export function FanoutApp() {
               groups={groups}
               merging={merging}
               recent={recent}
+              targets={mergeTargets}
+              onKeep={(title, id) => setMergeTargets((current) => ({ ...current, [title]: id }))}
               onMerge={askMerge}
             />
           ) : null}
@@ -1816,15 +1819,25 @@ function formatCreatedAt(publishedAt: string): string {
   return new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric", year: "numeric" }).format(time);
 }
 
+function keptPhrase(plan: MergePlan): string {
+  if (plan.keepsOldest) return "the oldest playlist";
+  const created = plan.target.publishedAt ? formatCreatedAt(plan.target.publishedAt) : "an unknown date";
+  return `the playlist created ${created}`;
+}
+
 function DuplicateList({
   groups,
   merging,
   recent,
+  targets,
+  onKeep,
   onMerge,
 }: {
   groups: DuplicateGroup[];
   merging: boolean;
   recent: RecentUse[];
+  targets: Record<string, string>;
+  onKeep: (title: string, id: string) => void;
   onMerge: (group: DuplicateGroup) => void;
 }) {
   if (groups.length === 0) return null;
@@ -1832,13 +1845,15 @@ function DuplicateList({
     <div className="flex flex-col">
       {groups.map((group) => {
         const ready = group.playlists.every((playlist) => playlist.publishedAt && Number.isFinite(Date.parse(playlist.publishedAt)));
+        const chosen = targets[group.title];
+        const keptId = group.playlists.some((playlist) => playlist.id === chosen) ? chosen : group.playlists[0]?.id;
         return (
           <section key={group.title} className="border-b border-border">
             <div className="flex items-center gap-3 px-2 py-2">
               <div className="min-w-0 flex-1">
                 <p className="truncate text-base font-medium">{group.title}</p>
                 <p className="text-xs text-muted-foreground">
-                  {group.playlists.length} playlists · oldest first
+                  {group.playlists.length} playlists · oldest first. Choose which one stays.
                 </p>
               </div>
               <Button
@@ -1859,20 +1874,36 @@ function DuplicateList({
             <ul>
               {group.playlists.map((playlist, index) => {
                 const isRecent = recent.some((item) => item.id === playlist.id);
+                const keeping = playlist.id === keptId;
+                const created = playlist.publishedAt ? formatCreatedAt(playlist.publishedAt) : "an unknown date";
                 return (
-                  <li key={playlist.id} className="px-2 py-2">
-                    <p className="truncate text-sm font-medium">{playlist.title}</p>
-                    <p className="mt-0.5 flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
-                      {index === 0 && ready ? <span className="text-primary">Oldest</span> : null}
-                      <Badge variant="outline" className="h-5 px-1.5 font-normal">
-                        {privacyLabel(playlist.privacy)}
-                      </Badge>
-                      <span>
-                        {playlist.itemCount} {playlist.itemCount === 1 ? "video" : "videos"}
+                  <li key={playlist.id} className={cn("px-2 py-2", keeping && "bg-primary/10")}>
+                    <label className="flex cursor-pointer items-start gap-3">
+                      <input
+                        type="radio"
+                        className="mt-1 size-4 shrink-0"
+                        name={`keep-${group.title}`}
+                        checked={keeping}
+                        disabled={!ready || merging}
+                        aria-label={`Keep the playlist created ${created}`}
+                        onChange={() => onKeep(group.title, playlist.id)}
+                      />
+                      <span className="min-w-0 flex-1">
+                        <span className="block truncate text-sm font-medium">{playlist.title}</span>
+                        <span className="mt-0.5 flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+                          {keeping ? <span className="font-medium text-primary">Keeping</span> : null}
+                          {index === 0 && ready ? <span className={keeping ? undefined : "text-primary"}>Oldest</span> : null}
+                          <Badge variant="outline" className="h-5 px-1.5 font-normal">
+                            {privacyLabel(playlist.privacy)}
+                          </Badge>
+                          <span>
+                            {playlist.itemCount} {playlist.itemCount === 1 ? "video" : "videos"}
+                          </span>
+                          {playlist.publishedAt ? <span>Created {created}</span> : <span>Date unknown</span>}
+                          {isRecent ? <span>Recent</span> : null}
+                        </span>
                       </span>
-                      {playlist.publishedAt ? <span>Created {formatCreatedAt(playlist.publishedAt)}</span> : <span>Date unknown</span>}
-                      {isRecent ? <span>Recent</span> : null}
-                    </p>
+                    </label>
                   </li>
                 );
               })}
@@ -1896,13 +1927,15 @@ function MergeDialog({
   onConfirm: () => void;
 }) {
   const created = plan.target.publishedAt ? formatCreatedAt(plan.target.publishedAt) : "an unknown date";
+  const staying = keptPhrase(plan);
   const upperBound = plan.sources.reduce((sum, playlist) => sum + playlist.itemCount, 0);
+  const others = `${plan.sources.length} other ${plan.sources.length === 1 ? "playlist" : "playlists"}`;
   const counts =
     plan.copyCount === null
-      ? `Video lists for these playlists are not all saved on this device. Up to ${upperBound} ${upperBound === 1 ? "video" : "videos"} will be copied. Videos already on the oldest playlist are skipped.`
+      ? `Video lists for these playlists are not all saved on this device. Up to ${upperBound} ${upperBound === 1 ? "video" : "videos"} will be copied. Videos already on ${staying} are skipped.`
       : plan.copyCount === 0
-        ? "Every video is already on the oldest playlist. The newer playlists will be deleted."
-        : `${plan.copyCount} ${plan.copyCount === 1 ? "video" : "videos"} will be copied. ${plan.skipCount ?? 0} ${plan.skipCount === 1 ? "is" : "are"} already on the oldest playlist.`;
+        ? `Every video is already on ${staying}. The other playlists will be deleted.`
+        : `${plan.copyCount} ${plan.copyCount === 1 ? "video" : "videos"} will be copied. ${plan.skipCount ?? 0} ${plan.skipCount === 1 ? "is" : "are"} already on ${staying}.`;
   return (
     <div className="fixed inset-0 z-[80] flex items-end justify-center overflow-y-auto bg-black/40 p-4 sm:items-center">
       <div role="dialog" aria-modal="true" aria-labelledby="merge-title" className="my-auto w-full max-w-md rounded-xl border bg-popover p-4 text-popover-foreground shadow-lg">
@@ -1911,10 +1944,10 @@ function MergeDialog({
         </h2>
         <div className="mt-2 space-y-2 text-sm text-muted-foreground">
           <p>
-            Keep the oldest playlist, created {created}. It is {privacyLabel(plan.target.privacy).toLowerCase()} and has {plan.target.itemCount} {plan.target.itemCount === 1 ? "video" : "videos"}.
+            {plan.keepsOldest ? `Keep the oldest playlist, created ${created}.` : `Keep the playlist created ${created}.`} It is {privacyLabel(plan.target.privacy).toLowerCase()} and has {plan.target.itemCount} {plan.target.itemCount === 1 ? "video" : "videos"}.
           </p>
           <p>
-            Append {plan.sources.length} newer {plan.sources.length === 1 ? "playlist" : "playlists"} in creation order, then delete them.
+            Append {others} in creation order, then delete them.
           </p>
           <p>{counts}</p>
           {plan.privacyWarning ? <p>{plan.privacyWarning}</p> : null}
