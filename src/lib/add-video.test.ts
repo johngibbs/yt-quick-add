@@ -163,6 +163,42 @@ test("keeps copying after one video fails for another reason", async () => {
   });
 });
 
+test("skips a removed or private video that YouTube rejects with a precondition error", async () => {
+  const posts: string[] = [];
+  await withYoutube((call) => {
+    const videoId = call.method === "GET" ? new URL(call.url).searchParams.get("videoId") ?? "" : JSON.parse(call.body).snippet.resourceId.videoId as string;
+    if (call.method === "GET") {
+      if (videoId === "ccccccccccc") {
+        return jsonResponse(
+          { error: { code: 400, message: "Precondition check failed.", errors: [{ reason: "failedPrecondition", message: "Precondition check failed." }] } },
+          400,
+        );
+      }
+      return jsonResponse({ items: [] });
+    }
+    posts.push(videoId);
+    if (videoId === "bbbbbbbbbbb" || videoId === "ccccccccccc") {
+      return jsonResponse(
+        { error: { code: 400, message: "Precondition check failed.", status: "FAILED_PRECONDITION" } },
+        400,
+      );
+    }
+    return jsonResponse({ id: "pli-new" });
+  }, async () => {
+    const copied = await copyVideosToPlaylist("token", "PLtarget", ["aaaaaaaaaaa", "bbbbbbbbbbb", "ccccccccccc"]);
+    assert.equal(copied.stopped, null);
+    assert.deepEqual(
+      copied.results.map((result) => [result.videoId, result.status, result.message]),
+      [
+        ["aaaaaaaaaaa", "added", "Added"],
+        ["bbbbbbbbbbb", "skipped", "That video isn't available"],
+        ["ccccccccccc", "skipped", "That video isn't available"],
+      ],
+    );
+  });
+  assert.deepEqual(posts, ["aaaaaaaaaaa", "bbbbbbbbbbb", "ccccccccccc"]);
+});
+
 test("stops a copy when YouTube rate-limits the account", async () => {
   const posts: string[] = [];
   await withYoutube((call) => {
