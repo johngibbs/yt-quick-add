@@ -237,6 +237,7 @@ export function FanoutApp() {
   const [merging, setMerging] = useState(false);
   const [mergeProgress, setMergeProgress] = useState<string | null>(null);
   const [mergeNote, setMergeNote] = useState<string | null>(null);
+  const [mergeSubject, setMergeSubject] = useState<string | null>(null);
   const [memberIds, setMemberIds] = useState<Set<string>>(new Set());
   const [contentSync, setContentSync] = useState<{ done: number; total: number } | null>(null);
   const [contentError, setContentError] = useState<string | null>(null);
@@ -316,8 +317,8 @@ export function FanoutApp() {
     const response = await fetch("/api/playlists", { cache: "no-store" });
     const payload = await response.json().catch(() => null);
     if (!response.ok) {
-      setListError(payload?.error ?? "Couldn't load playlists.");
       if (response.status === 401) {
+        setListError(null);
         playlistsRef.current = [];
         setStatus("signed_out");
         setPlaylists([]);
@@ -325,6 +326,7 @@ export function FanoutApp() {
         await clearPlaylistCache();
         return "unauthorized";
       }
+      setListError(payload?.error ?? "Couldn't load playlists.");
       return "error";
     }
     await rememberPlaylists(payload ?? {}, options);
@@ -558,13 +560,15 @@ export function FanoutApp() {
       const payload = await response.json().catch(() => null);
       if (signal.aborted) return;
       if (!response.ok) {
-        setListError(payload?.error ?? "Couldn't load playlists.");
         if (response.status === 401) {
+          setListError(null);
           playlistsRef.current = [];
           setStatus("signed_out");
           setPlaylists([]);
           setSavedAt(null);
+          return;
         }
+        setListError(payload?.error ?? "Couldn't load playlists.");
         return;
       }
       setListError(null);
@@ -943,6 +947,7 @@ export function FanoutApp() {
     const plan = planMerge(group, videos, mergeTargets[group.title]);
     if (!plan || merging) return;
     setMergeNote(null);
+    setMergeSubject(null);
     setMergePlanRequest(plan);
   }
 
@@ -951,6 +956,7 @@ export function FanoutApp() {
     setMergePlanRequest(null);
     setMerging(true);
     setMergeNote(null);
+    setMergeSubject(plan.title);
     const started = playlistsRef.current;
     const deleted = new Set<string>();
     const kept: string[] = [];
@@ -1053,7 +1059,7 @@ export function FanoutApp() {
         }
         if (sourceProblems.length > 0) {
           problems.push(...sourceProblems);
-          kept.push(source.title);
+          kept.push(playlistCopyLabel(source));
           await checkpoint([...present]);
           continue;
         }
@@ -1419,21 +1425,45 @@ export function FanoutApp() {
               Saving video IDs… {contentSync.done.toLocaleString()} of {contentSync.total.toLocaleString()} playlists.
             </p>
           ) : null}
-          {contentError ? <Notice tone="warn">{contentError}</Notice> : null}
           {savedAt ? (
             <p className="text-sm text-muted-foreground">
               Saved on this device {formatSavedAt(savedAt)}. Refresh downloads the latest from YouTube.
             </p>
           ) : null}
-          {mergeProgress ? (
-            <p className="text-sm text-muted-foreground" aria-live="polite">
-              {mergeProgress}
-            </p>
-          ) : null}
-          {mergeNote ? (
-            <div className="max-h-40 overflow-y-auto" aria-live="polite">
-              <Notice onDismiss={() => setMergeNote(null)}>{mergeNote}</Notice>
-            </div>
+          {(contentError || listError || (mergeSubject && (mergeProgress || mergeNote))) ? (
+          <div className="max-h-52 space-y-2 overflow-y-auto" aria-live="polite">
+            {contentError ? (
+              <Notice title="Playlist videos" tone="warn" onDismiss={() => setContentError(null)}>
+                {contentError}
+              </Notice>
+            ) : null}
+            {listError ? (
+              <Notice
+                title="Refresh playlist list"
+                tone="warn"
+                onRetry={() => void loadPlaylists()}
+                onDismiss={() => setListError(null)}
+              >
+                {listError}
+              </Notice>
+            ) : null}
+            {mergeSubject && (mergeProgress || mergeNote) ? (
+              <Notice
+                title={`Merge duplicate playlists: ${mergeSubject}`}
+                tone={mergeNote && mergeNeedsAttention(mergeNote) ? "warn" : "info"}
+                onDismiss={
+                  mergeNote && !merging
+                    ? () => {
+                        setMergeNote(null);
+                        setMergeSubject(null);
+                      }
+                    : undefined
+                }
+              >
+                {mergeNote ?? mergeProgress ?? ""}
+              </Notice>
+            ) : null}
+          </div>
           ) : null}
           {listTruncated ? (
             <Notice tone="warn">
@@ -1459,14 +1489,6 @@ export function FanoutApp() {
                   : "Loading your playlists…"}
               </p>
               <SkeletonRows />
-            </div>
-          ) : null}
-          {listError ? (
-            <div className="px-2 py-8">
-              <Notice tone="warn">{listError}</Notice>
-              <Button type="button" className="mt-3 h-11" variant="outline" onClick={() => void loadPlaylists()}>
-                Try again
-              </Button>
             </div>
           ) : null}
           {status === "signed_out" ? (
@@ -1502,7 +1524,7 @@ export function FanoutApp() {
             />
           ) : null}
           <ul className="divide-y divide-border">
-            {status !== "loading" && !listError && !duplicateMode
+            {status !== "loading" && !duplicateMode
               ? visible.map((playlist) => {
                   const checked = selected.has(playlist.id) || keptSelection.has(playlist.id);
                   const isRecent = recent.some((item) => item.id === playlist.id);
@@ -1825,6 +1847,15 @@ function keptPhrase(plan: MergePlan): string {
   return `the playlist created ${created}`;
 }
 
+function playlistCopyLabel(playlist: Playlist): string {
+  if (!playlist.publishedAt) return playlist.title;
+  return `${playlist.title} (${formatCreatedAt(playlist.publishedAt)})`;
+}
+
+function mergeNeedsAttention(body: string): boolean {
+  return /quota|couldn't|could not|still there|nothing was deleted|nothing further|left /i.test(body);
+}
+
 function DuplicateList({
   groups,
   merging,
@@ -1980,13 +2011,17 @@ function formatSavedAt(savedAt: number): string {
 }
 
 function Notice({
+  title,
   children,
   tone = "info",
   onDismiss,
+  onRetry,
 }: {
+  title?: string;
   children: string;
   tone?: "info" | "warn";
   onDismiss?: () => void;
+  onRetry?: () => void;
 }) {
   return (
     <div
@@ -1995,7 +2030,15 @@ function Notice({
         tone === "warn" ? "border-destructive/40 text-destructive" : "bg-background text-muted-foreground",
       )}
     >
-      <p>{children}</p>
+      <div className="min-w-0">
+        {title ? <p className="font-medium text-foreground">{title}</p> : null}
+        <p className={title ? "mt-1" : undefined}>{children}</p>
+        {onRetry ? (
+          <Button type="button" variant="outline" className="mt-2 h-8 bg-background text-foreground" onClick={onRetry}>
+            Try again
+          </Button>
+        ) : null}
+      </div>
       {onDismiss ? (
         <button type="button" className="shrink-0 text-foreground" onClick={onDismiss}>
           Dismiss
