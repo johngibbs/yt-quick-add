@@ -17,12 +17,35 @@ export function normalizeSearch(value: string): string {
   return value.toLowerCase().normalize("NFD").replace(/\p{M}/gu, "");
 }
 
+function foldMarks(value: string): string {
+  return value.normalize("NFD").replace(/\p{M}/gu, "");
+}
+
+export type TitleQuery = {
+  pattern: RegExp | null;
+  error: string | null;
+};
+
+export function compileTitleQuery(query: string): TitleQuery {
+  const source = foldMarks(query).trim();
+  if (!source) return { pattern: null, error: null };
+  try {
+    return { pattern: new RegExp(source, "iu"), error: null };
+  } catch (error) {
+    const message = error instanceof Error ? error.message : "";
+    const reason = message.split(": ").pop()?.trim();
+    const detail = reason && reason !== message ? ` (${reason})` : "";
+    return { pattern: null, error: `That isn't a valid regular expression${detail}.` };
+  }
+}
+
 export function filterPlaylists(
   playlists: Playlist[],
   query: string,
   filter: PlaylistFilter,
 ): Playlist[] {
-  const terms = normalizeSearch(query).trim().split(/\s+/).filter(Boolean);
+  const titleQuery = compileTitleQuery(query);
+  if (titleQuery.error) return [];
   const duplicateTitles = filter === "duplicates" ? duplicateTitleCounts(playlists) : null;
   return playlists.filter((playlist) => {
     if (filter === "modified") {
@@ -32,9 +55,8 @@ export function filterPlaylists(
     } else if (filter !== "all" && playlist.privacy !== filter) {
       return false;
     }
-    if (terms.length === 0) return true;
-    const haystack = normalizeSearch(playlist.title);
-    return terms.every((term) => haystack.includes(term));
+    if (!titleQuery.pattern) return true;
+    return titleQuery.pattern.test(foldMarks(playlist.title));
   });
 }
 

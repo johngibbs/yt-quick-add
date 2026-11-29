@@ -8,7 +8,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button, buttonVariants } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
-import { filterPlaylists, notePlaylistCountChanges, pinSelected, playlistCountChanged, sortPlaylists, acceptPlaylistCount, duplicateGroups, keptPlaylistSelection, parseRecentUses, planMerge, recordCopiedVideos, recordPlaylistAdditions, rememberRecentUses, removePlaylists, videosToCopy, type DuplicateGroup, type MergePlan, type Playlist, type PlaylistFilter, type PlaylistSort, type Privacy, type PrivacyFilter, type RecentUse } from "@/lib/playlists";
+import { compileTitleQuery, filterPlaylists, notePlaylistCountChanges, pinSelected, playlistCountChanged, sortPlaylists, acceptPlaylistCount, duplicateGroups, keptPlaylistSelection, parseRecentUses, planMerge, recordCopiedVideos, recordPlaylistAdditions, rememberRecentUses, removePlaylists, videosToCopy, type DuplicateGroup, type MergePlan, type Playlist, type PlaylistFilter, type PlaylistSort, type Privacy, type PrivacyFilter, type RecentUse } from "@/lib/playlists";
 import { clearPlaylistCache, readPlaylistCache, writePlaylistCache, type PlaylistCache } from "@/lib/playlist-cache";
 import { collectPlaylistVideoIds, isRateLimit, PlaylistVideoError } from "@/lib/collect-playlist-videos";
 import { deletePlaylistVideos, readPlaylistVideos, writePlaylistVideos } from "@/lib/playlist-video-store";
@@ -741,6 +741,7 @@ export function FanoutApp() {
     selectKnownPlaylists(payload.video?.id ?? null);
   }
 
+  const titleQuery = useMemo(() => compileTitleQuery(query), [query]);
   const duplicateMode = listFilter === "duplicates";
   const groups = useMemo(
     () => (duplicateMode ? duplicateGroups(filterPlaylists(playlists, query, "duplicates")) : []),
@@ -1261,8 +1262,10 @@ export function FanoutApp() {
             <Input
               id="playlist-filter"
               value={query}
-              aria-label="Filter by playlist name"
-              placeholder="Filter by playlist name"
+              aria-label="Filter by playlist name with a regular expression"
+              aria-invalid={titleQuery.error ? true : undefined}
+              aria-describedby={titleQuery.error ? "playlist-filter-error" : undefined}
+              placeholder="Filter by name (jazz|cooking)"
               autoCapitalize="off"
               autoCorrect="off"
               spellCheck={false}
@@ -1284,6 +1287,11 @@ export function FanoutApp() {
               </kbd>
             )}
           </div>
+          {titleQuery.error ? (
+            <p id="playlist-filter-error" className="text-sm text-destructive" role="alert">
+              {titleQuery.error}
+            </p>
+          ) : null}
           <div className="flex gap-2 overflow-x-auto">
             {PRIVACY_FILTERS.map((filter) => (
               <Button
@@ -1504,7 +1512,9 @@ export function FanoutApp() {
                 playlists.length === 0
                   ? "Create them on YouTube, then refresh this list."
                   : query.trim()
-                    ? `Nothing in the list is named “${query.trim()}”.`
+                    ? titleQuery.error
+                      ? "The name filter isn’t a valid regular expression."
+                      : "Nothing in the list matches that pattern."
                     : listFilter === "modified"
                       ? "No playlists have a changed video count."
                       : listFilter === "duplicates"
