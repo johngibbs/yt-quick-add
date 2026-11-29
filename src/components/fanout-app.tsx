@@ -2,7 +2,7 @@
 
 import Image from "next/image";
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
-import { Check, ChevronDown, ClipboardPaste, ExternalLink, Moon, RefreshCw, Search, Sun, X } from "lucide-react";
+import { Check, ChevronDown, CircleHelp, ClipboardPaste, ExternalLink, Moon, RefreshCw, Search, Sun, X } from "lucide-react";
 import { Menu } from "@base-ui/react/menu";
 import { Badge } from "@/components/ui/badge";
 import { Button, buttonVariants } from "@/components/ui/button";
@@ -84,6 +84,15 @@ function clearVideoSyncPause() {
     // Nothing to clear.
   }
 }
+
+const PATTERN_EXAMPLES: { label: string; pattern: string }[] = [
+  { label: "Either word", pattern: "night|cooking" },
+  { label: "Word fragments, anywhere", pattern: "(?=.*night)(?=.*cooking)" },
+  { label: "Whole words, anywhere", pattern: "(?=.*\\bnight\\b)(?=.*\\bcooking\\b)" },
+  { label: "Starts with", pattern: "^guitar" },
+  { label: "Ends with", pattern: "guitar$" },
+  { label: "Periods must be escaped", pattern: "\\." },
+];
 
 const SORTS: { id: PlaylistSort; label: string; detail: string; short: string }[] = [
   { id: "name-asc", label: "Name, A–Z", detail: "One alphabetical list", short: "A–Z" },
@@ -1262,30 +1271,53 @@ export function FanoutApp() {
             <Input
               id="playlist-filter"
               value={query}
-              aria-label="Filter by playlist name with a regular expression"
+              aria-label="Filter playlist names with a regular expression"
               aria-invalid={titleQuery.error ? true : undefined}
               aria-describedby={titleQuery.error ? "playlist-filter-error" : undefined}
-              placeholder="Filter by name (jazz|cooking)"
+              placeholder="Filter playlist names (regex)"
               autoCapitalize="off"
               autoCorrect="off"
               spellCheck={false}
-              className="h-12 pr-16 pl-9 text-base md:text-base"
+              className={cn("h-12 pl-9 text-base md:text-base", query ? "pr-28" : "pr-12")}
               onChange={(event) => setQuery(event.target.value)}
             />
             {query ? (
               <button
                 type="button"
                 aria-label="Clear filter"
-                className="absolute top-1/2 right-3 -translate-y-1/2 text-sm text-muted-foreground"
+                className="absolute top-1/2 right-12 -translate-y-1/2 text-sm text-muted-foreground"
                 onClick={() => setQuery("")}
               >
                 Clear
               </button>
-            ) : (
-              <kbd className="pointer-events-none absolute top-1/2 right-3 hidden -translate-y-1/2 rounded border bg-muted px-1.5 text-xs text-muted-foreground lg:inline">
-                /
-              </kbd>
-            )}
+            ) : null}
+            <Menu.Root>
+              <Menu.Trigger
+                className="absolute top-1/2 right-1 inline-flex size-9 -translate-y-1/2 items-center justify-center rounded-lg text-muted-foreground outline-none hover:bg-muted hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50"
+                aria-label="Regular expression examples"
+              >
+                <CircleHelp className="size-4" />
+              </Menu.Trigger>
+              <Menu.Portal>
+                <Menu.Positioner side="bottom" align="end" sideOffset={6} className="z-50">
+                  <Menu.Popup className="w-80 max-w-[calc(100vw-2rem)] rounded-lg border bg-popover p-1 text-sm text-popover-foreground shadow-md outline-none">
+                    <p className="px-2 py-2 text-xs text-muted-foreground">
+                      Case and accents are ignored. A space is part of the pattern.
+                    </p>
+                    {PATTERN_EXAMPLES.map((example) => (
+                      <Menu.Item
+                        key={example.label}
+                        className="cursor-default rounded-md px-2 py-2 outline-none data-highlighted:bg-muted"
+                        onClick={() => setQuery(example.pattern)}
+                      >
+                        <span className="block font-medium">{example.label}</span>
+                        <span className="block font-mono text-xs text-muted-foreground">{example.pattern}</span>
+                      </Menu.Item>
+                    ))}
+                  </Menu.Popup>
+                </Menu.Positioner>
+              </Menu.Portal>
+            </Menu.Root>
           </div>
           {titleQuery.error ? (
             <p id="playlist-filter-error" className="text-sm text-destructive" role="alert">
