@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { classifyPlaylistId, duplicateGroups, filterPlaylists, keptPlaylistSelection, notePlaylistCountChanges, parseRecentUses, pinSelected, planMerge, playlistCountChanged, recordCopiedVideos, recordPlaylistAdditions, rememberRecentUses, removePlaylists, sortPlaylists, videosToCopy, type Playlist } from "./playlists";
+import { classifyPlaylistId, compileTitleQuery, duplicateGroups, filterPlaylists, keptPlaylistSelection, notePlaylistCountChanges, parseRecentUses, pinSelected, planMerge, playlistCountChanged, recordCopiedVideos, recordPlaylistAdditions, rememberRecentUses, removePlaylists, sortPlaylists, videosToCopy, type Playlist } from "./playlists";
 
 const playlists: Playlist[] = [
   { id: "a", title: "Late night jazz", description: "", privacy: "public", itemCount: 12 },
@@ -31,7 +31,7 @@ test("filters to playlists whose video count changed", () => {
   );
 });
 
-test("filters by every word in the title", () => {
+test("matches a regular expression against the title", () => {
   assert.deepEqual(
     filterPlaylists(playlists, "jazz drum", "all").map((playlist) => playlist.id),
     [],
@@ -43,6 +43,44 @@ test("filters by every word in the title", () => {
   assert.deepEqual(
     filterPlaylists(playlists, "cafe", "all").map((playlist) => playlist.id),
     ["c"],
+  );
+  assert.deepEqual(
+    filterPlaylists(playlists, "jazz|cook", "all").map((playlist) => playlist.id),
+    ["a", "b", "d"],
+  );
+  assert.deepEqual(
+    filterPlaylists(playlists, "elon|trump", "all").map((playlist) => playlist.id),
+    [],
+  );
+  assert.deepEqual(
+    filterPlaylists(playlists, "^late|guitar$", "all").map((playlist) => playlist.id),
+    ["a", "c"],
+  );
+  assert.deepEqual(
+    filterPlaylists(playlists, "CAFE|JAZZ", "all").map((playlist) => playlist.id),
+    ["a", "c"],
+  );
+  assert.deepEqual(
+    filterPlaylists(playlists, "c.", "all").map((playlist) => playlist.id),
+    ["b", "c", "d"],
+  );
+  assert.deepEqual(
+    filterPlaylists(playlists, "jazz|c\\.", "all").map((playlist) => playlist.id),
+    ["a"],
+  );
+  assert.deepEqual(
+    filterPlaylists(playlists, "jazz|", "all").map((playlist) => playlist.id),
+    ["a", "b", "c", "d"],
+  );
+  assert.deepEqual(
+    filterPlaylists(playlists, "cook", "private").map((playlist) => playlist.id),
+    ["d"],
+  );
+  assert.equal(compileTitleQuery("jazz|cook").error, null);
+  assert.match(compileTitleQuery("(jazz").error ?? "", /valid regular expression/i);
+  assert.deepEqual(
+    filterPlaylists(playlists, "(jazz", "all").map((playlist) => playlist.id),
+    [],
   );
 });
 
