@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { classifyPlaylistId, compileTitleQuery, duplicateGroups, filterPlaylists, keptPlaylistSelection, notePlaylistCountChanges, parseRecentUses, pinSelected, planMerge, playlistCountChanged, recordCopiedVideos, recordPlaylistAdditions, rememberRecentUses, removePlaylists, sortPlaylists, videosToCopy, type Playlist } from "./playlists";
+import { classifyPlaylistId, compileTitleQuery, duplicateGroups, filterPlaylists, keptPlaylistSelection, notePlaylistCountChanges, parseRecentUses, pinSelected, planMerge, playlistCountChanged, playlistUrl, recordCopiedVideos, recordPlaylistAdditions, rememberRecentUses, removePlaylists, sortPlaylists, videosToCopy, type Playlist } from "./playlists";
 
 const playlists: Playlist[] = [
   { id: "a", title: "Late night jazz", description: "", privacy: "public", itemCount: 12 },
@@ -292,4 +292,9 @@ test("records copied videos without marking the playlist modified", () => {
     ["p1"],
   );
   assert.deepEqual(removePlaylists(copied, ["p1"]), []);
+});
+
+test("builds a YouTube playlist link", () => {
+  assert.equal(playlistUrl("PLtest_123"), "https://www.youtube.com/playlist?list=PLtest_123");
+  assert.equal(playlistUrl("sample-jazz"), "https://www.youtube.com/playlist?list=sample-jazz");
 });
