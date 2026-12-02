@@ -8,7 +8,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button, buttonVariants } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
-import { compileTitleQuery, filterPlaylists, notePlaylistCountChanges, pinSelected, playlistCountChanged, sortPlaylists, acceptPlaylistCount, duplicateGroups, keptPlaylistSelection, parseRecentUses, planMerge, recordCopiedVideos, recordPlaylistAdditions, rememberRecentUses, removePlaylists, videosToCopy, type DuplicateGroup, type MergePlan, type Playlist, type PlaylistFilter, type PlaylistSort, type Privacy, type PrivacyFilter, type RecentUse } from "@/lib/playlists";
+import { compileTitleQuery, filterPlaylists, notePlaylistCountChanges, pinSelected, playlistCountChanged, playlistUrl, sortPlaylists, acceptPlaylistCount, duplicateGroups, keptPlaylistSelection, parseRecentUses, planMerge, recordCopiedVideos, recordPlaylistAdditions, rememberRecentUses, removePlaylists, videosToCopy, type DuplicateGroup, type MergePlan, type Playlist, type PlaylistFilter, type PlaylistSort, type Privacy, type PrivacyFilter, type RecentUse } from "@/lib/playlists";
 import { clearPlaylistCache, readPlaylistCache, writePlaylistCache, type PlaylistCache } from "@/lib/playlist-cache";
 import { collectPlaylistVideoIds, isRateLimit, PlaylistVideoError } from "@/lib/collect-playlist-videos";
 import { deletePlaylistVideos, readPlaylistVideos, writePlaylistVideos } from "@/lib/playlist-video-store";
@@ -1610,6 +1610,7 @@ export function FanoutApp() {
                                   Already in
                                 </span>
                               ) : null}
+                              <OpenPlaylistLink playlist={playlist} />
                             </span>
                           </span>
                         </label>
@@ -1754,6 +1755,21 @@ function SetupPanel({
           : "After the client ID and secret are saved for this app, refresh and use Connect YouTube."}
       </p>
     </div>
+  );
+}
+
+function OpenPlaylistLink({ playlist }: { playlist: Playlist }) {
+  return (
+    <a
+      href={playlistUrl(playlist.id)}
+      target="_blank"
+      rel="noreferrer"
+      aria-label={`Open ${playlist.title} on YouTube`}
+      className="inline-flex items-center gap-1 text-primary"
+    >
+      Open on YouTube
+      <ExternalLink className="size-3.5" />
+    </a>
   );
 }
 
@@ -1974,6 +1990,7 @@ function DuplicateList({
                           </span>
                           {playlist.publishedAt ? <span>Created {created}</span> : <span>Date unknown</span>}
                           {isRecent ? <span>Recent</span> : null}
+                          <OpenPlaylistLink playlist={playlist} />
                         </span>
                       </span>
                     </label>

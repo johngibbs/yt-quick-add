@@ -198,6 +198,10 @@ export function classifyPlaylistId(id: string): "ok" | "invalid" | "blocked" {
   return "ok";
 }
 
+export function playlistUrl(playlistId: string): string {
+  return `https://www.youtube.com/playlist?list=${encodeURIComponent(playlistId)}`;
+}
+
 const PRIVACY_RANK: Record<Privacy, number> = { private: 0, unlisted: 1, public: 2 };
 
 export type DuplicateGroup = {

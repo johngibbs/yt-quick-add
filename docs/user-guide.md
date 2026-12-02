@@ -32,7 +32,7 @@ Three groups, top to bottom:
 
 The first two groups stay on screen even when the name filter would hide them. Their order does not follow the sort menu. The sort menu orders only the third group.
 
-Each row shows when the playlist was created, next to its privacy and video count. A list saved before creation dates were kept has no date until the next **Refresh playlist list**.
+Each row shows when the playlist was created, next to its privacy and video count. A list saved before creation dates were kept has no date until the next **Refresh playlist list**. Each row also has an **Open on YouTube** link that opens that playlist in a new browser tab (`https://www.youtube.com/playlist?list=…`). The same link is on each copy in the Duplicates view. In the sample playlist mode the id is not a real YouTube playlist, so the page YouTube opens will not be one of your lists.
 
 **Duplicates** does not use this order. It shows only titles that appear at least twice, after trimming the ends. Capitalization still counts, so “Jazz” and “jazz” stay apart. Groups are A–Z. Inside a group the playlists run from oldest to newest, and the sort menu does not apply.
 
