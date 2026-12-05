@@ -10,6 +10,7 @@ export async function GET() {
       status: "sample",
       sample: true,
       channelTitle: null,
+      channelThumbnail: null,
       playlists: SAMPLE_PLAYLISTS,
     });
   }
@@ -20,6 +21,7 @@ export async function GET() {
       status: "signed_out",
       sample: false,
       channelTitle: null,
+      channelThumbnail: null,
       playlists: [],
     });
   }
@@ -31,6 +33,7 @@ export async function GET() {
       sample: false,
       channelId: session.channelId,
       channelTitle: session.channelTitle,
+      channelThumbnail: session.channelThumbnail || null,
       truncated,
       playlists,
     });

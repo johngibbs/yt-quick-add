@@ -2,7 +2,7 @@
 
 import Image from "next/image";
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
-import { Check, ChevronDown, CircleHelp, ClipboardPaste, ExternalLink, Moon, RefreshCw, Search, Sun, X } from "lucide-react";
+import { Check, ChevronDown, CircleHelp, ClipboardPaste, ExternalLink, Moon, RefreshCw, Search, Sun, User, X } from "lucide-react";
 import { Menu } from "@base-ui/react/menu";
 import { Badge } from "@/components/ui/badge";
 import { Button, buttonVariants } from "@/components/ui/button";
@@ -14,6 +14,7 @@ import { collectPlaylistVideoIds, isRateLimit, PlaylistVideoError } from "@/lib/
 import { deletePlaylistVideos, readPlaylistVideos, writePlaylistVideos } from "@/lib/playlist-video-store";
 import { SAMPLE_PLAYLIST_VIDEOS } from "@/lib/sample-playlists";
 import { indexPlaylistVideos, playlistsForVideo, replacePlaylistVideos, separateExistingPlaylists } from "@/lib/playlist-videos";
+import { safeChannelThumbnailUrl } from "@/lib/channel-thumbnail";
 import { parseVideoId, watchUrl } from "@/lib/video-id";
 import { cn } from "cn";
 
@@ -209,6 +210,7 @@ function mergeSummary(
 export function FanoutApp() {
   const [status, setStatus] = useState<Status>("loading");
   const [channelTitle, setChannelTitle] = useState<string | null>(null);
+  const [channelThumbnail, setChannelThumbnail] = useState<string | null>(null);
   const [playlists, setPlaylists] = useState<Playlist[]>([]);
   const [listError, setListError] = useState<string | null>(null);
   const [listTruncated, setListTruncated] = useState(false);
@@ -280,6 +282,7 @@ export function FanoutApp() {
       status?: string;
       channelId?: string | null;
       channelTitle?: string | null;
+      channelThumbnail?: string | null;
       truncated?: boolean;
       playlists?: Playlist[];
     },
@@ -294,6 +297,7 @@ export function FanoutApp() {
     const truncated = payload.truncated === true;
     const nextStatus = (payload.status as Status) ?? "sample";
     setChannelTitle(payload.channelTitle ?? null);
+    setChannelThumbnail(readChannelThumbnail(payload.channelThumbnail));
     setListTruncated(truncated);
     if (reveal) {
       setStatus(nextStatus);
@@ -557,6 +561,7 @@ export function FanoutApp() {
         if (cached && channelId && cached.channelId === channelId) {
           setListError(null);
           setChannelTitle(cached.channelTitle || session.channelTitle || null);
+          setChannelThumbnail(readChannelThumbnail(session.channelThumbnail));
           setListTruncated(cached.truncated);
           setSavedAt(cached.savedAt);
           playlistsRef.current = cached.playlists;
@@ -1125,7 +1130,7 @@ export function FanoutApp() {
       <aside className="flex flex-col border-b bg-card lg:h-dvh lg:w-[390px] lg:shrink-0 lg:overflow-hidden lg:border-r lg:border-b-0">
         <div className="flex flex-col gap-5 px-4 py-4 lg:min-h-0 lg:flex-1 lg:overflow-y-auto lg:px-6 lg:py-6">
         <header className="flex items-start justify-between gap-3">
-          <div>
+          <div className="min-w-0">
             <h1 className="font-display text-3xl leading-[1.05] tracking-tight">
               YT Playlist
               <br />
@@ -1135,24 +1140,28 @@ export function FanoutApp() {
               Paste a video, pick the playlists you already made, and add it to all of them.
             </p>
           </div>
-          <Button
-            type="button"
-            variant="outline"
-            size="icon"
-            className="size-10 shrink-0"
-            aria-label={dark ? "Use light theme" : "Use dark theme"}
-            onClick={toggleTheme}
-          >
-            {dark ? <Sun /> : <Moon />}
-          </Button>
+          <div className="flex shrink-0 items-center gap-2">
+            <Button
+              type="button"
+              variant="outline"
+              size="icon"
+              className="size-10 shrink-0"
+              aria-label={dark ? "Use light theme" : "Use dark theme"}
+              onClick={toggleTheme}
+            >
+              {dark ? <Sun /> : <Moon />}
+            </Button>
+            {status === "connected" ? (
+              <AccountMenu
+                name={channelTitle || "YouTube"}
+                thumbnail={channelThumbnail}
+                onSignOut={() => void signOut()}
+              />
+            ) : null}
+          </div>
         </header>
 
-        <AccountBar
-          status={status}
-          channelTitle={channelTitle}
-          onSignOut={() => void signOut()}
-          onSetup={() => setSetupOverride(true)}
-        />
+        <AccountBar status={status} onSetup={() => setSetupOverride(true)} />
 
         {authMessage ? (
           <Notice tone="warn" onDismiss={() => setAuthDismissed(true)}>
@@ -1663,33 +1672,70 @@ export function FanoutApp() {
   );
 }
 
+function readChannelThumbnail(value: unknown): string | null {
+  return typeof value === "string" ? safeChannelThumbnailUrl(value) : null;
+}
+
+function AccountMenu({
+  name,
+  thumbnail,
+  onSignOut,
+}: {
+  name: string;
+  thumbnail: string | null;
+  onSignOut: () => void;
+}) {
+  return (
+    <Menu.Root>
+      <Menu.Trigger
+        className={cn(buttonVariants({ variant: "outline", size: "icon" }), "size-10 shrink-0 overflow-hidden p-0")}
+        aria-label={`${name} account`}
+      >
+        <AccountAvatar thumbnail={thumbnail} />
+      </Menu.Trigger>
+      <Menu.Portal>
+        <Menu.Positioner side="bottom" align="end" sideOffset={6} className="z-50">
+          <Menu.Popup className="w-56 max-w-[calc(100vw-2rem)] rounded-lg border bg-popover p-1 text-sm text-popover-foreground shadow-md outline-none">
+            <p className="truncate px-2 py-2 font-medium">{name}</p>
+            <Menu.Item
+              className="cursor-default rounded-md border-t px-2 py-2 outline-none data-highlighted:bg-muted"
+              onClick={onSignOut}
+            >
+              Sign out
+            </Menu.Item>
+          </Menu.Popup>
+        </Menu.Positioner>
+      </Menu.Portal>
+    </Menu.Root>
+  );
+}
+
+function AccountAvatar({ thumbnail }: { thumbnail: string | null }) {
+  const [failedUrl, setFailedUrl] = useState<string | null>(null);
+  if (!thumbnail || failedUrl === thumbnail) return <User />;
+  return (
+    // Already a small YouTube thumbnail. The host is allowlisted before render.
+    // eslint-disable-next-line @next/next/no-img-element
+    <img
+      src={thumbnail}
+      alt=""
+      className="size-8 rounded-md bg-muted object-cover"
+      onError={() => setFailedUrl(thumbnail)}
+    />
+  );
+}
+
 function AccountBar({
   status,
-  channelTitle,
-  onSignOut,
   onSetup,
 }: {
   status: Status;
-  channelTitle: string | null;
-  onSignOut: () => void;
   onSetup: () => void;
 }) {
   if (status === "loading") {
     return <p className="text-sm text-muted-foreground">Checking YouTube…</p>;
   }
-  if (status === "connected") {
-    return (
-      <div className="flex items-center justify-between gap-3 rounded-xl border bg-background px-3 py-2">
-        <p className="min-w-0 truncate text-sm">
-          <span className="text-muted-foreground">Channel · </span>
-          {channelTitle || "YouTube"}
-        </p>
-        <Button type="button" variant="ghost" size="sm" className="h-9" onClick={onSignOut}>
-          Sign out
-        </Button>
-      </div>
-    );
-  }
+  if (status === "connected") return null;
   if (status === "signed_out") {
     return (
       <div className="space-y-2">

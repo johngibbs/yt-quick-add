@@ -1,3 +1,4 @@
+import { channelThumbnailFromSnippet } from "./channel-thumbnail";
 import { formatIsoDuration, thumbnailUrl } from "./video-id";
 import type { Playlist, Privacy } from "./playlists";
 
@@ -234,17 +235,20 @@ function playlistFromApi(item: unknown): Playlist | null {
   };
 }
 
-export async function fetchChannel(token: string): Promise<{ id: string; title: string }> {
+export async function fetchChannel(
+  token: string,
+): Promise<{ id: string; title: string; thumbnail: string | null }> {
   const payload = await youtube("channels?part=snippet&mine=true", token);
   const items = (payload as { items?: unknown }).items;
   const first = Array.isArray(items) ? items[0] : null;
   if (!first || typeof first !== "object") {
     throw new YoutubeError(404, "channelClosed");
   }
-  const record = first as { id?: unknown; snippet?: { title?: unknown } };
+  const record = first as { id?: unknown; snippet?: { title?: unknown; thumbnails?: unknown } };
   return {
     id: typeof record.id === "string" ? record.id : "",
     title: typeof record.snippet?.title === "string" ? record.snippet.title.slice(0, 200) : "Your channel",
+    thumbnail: channelThumbnailFromSnippet(record.snippet?.thumbnails),
   };
 }
 
