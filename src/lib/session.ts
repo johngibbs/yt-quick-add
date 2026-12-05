@@ -13,6 +13,7 @@ export type Session = {
   expiresAt: number;
   channelTitle: string;
   channelId: string;
+  channelThumbnail?: string;
 };
 
 type OauthPending = {
@@ -107,5 +108,18 @@ export async function sessionFromTokens(
     expiresAt,
     channelTitle: channel.title,
     channelId: channel.id,
+    channelThumbnail: channel.thumbnail ?? "",
   };
+}
+
+export async function ensureChannelThumbnail(session: Session): Promise<Session> {
+  if (session.channelThumbnail !== undefined) return session;
+  try {
+    const channel = await fetchChannel(session.accessToken);
+    const next = { ...session, channelThumbnail: channel.thumbnail ?? "" };
+    await saveSession(next);
+    return next;
+  } catch {
+    return session;
+  }
 }
