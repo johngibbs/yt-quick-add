@@ -39,8 +39,8 @@ export async function GET(request: Request) {
     return home(returnOrigin);
   } catch (error) {
     if (error instanceof YoutubeError && (error.reason === "accessNotConfigured" || error.status === 403)) {
-      return home(origin, "api");
+      return home(returnOrigin, "api");
     }
-    return home(origin, "exchange");
+    return home(returnOrigin, "exchange");
   }
 }
