@@ -1,0 +1,14 @@
+@import "../../src/app/globals.css";
+@source "../../src";
+
+html {
+  --font-sans: "Geist Variable", "Segoe UI", sans-serif;
+  --font-geist-mono: ui-monospace, monospace;
+  --font-fanout-display: "Fraunces Variable", Georgia, "Times New Roman", serif;
+  height: 100%;
+}
+
+body {
+  min-height: 100%;
+  margin: 0;
+}

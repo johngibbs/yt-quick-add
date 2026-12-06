@@ -1,6 +1,5 @@
 "use client";
 
-import Image from "next/image";
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { Check, ChevronDown, CircleHelp, ClipboardPaste, ExternalLink, Moon, RefreshCw, Search, Sun, User, X } from "lucide-react";
 import { Menu } from "@base-ui/react/menu";
@@ -8,6 +7,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button, buttonVariants } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
+import { webClient, type FanoutClient } from "@/ui/client";
 import { compileTitleQuery, filterPlaylists, notePlaylistCountChanges, pinSelected, playlistCountChanged, playlistUrl, sortPlaylists, acceptPlaylistCount, duplicateGroups, keptPlaylistSelection, parseRecentUses, planMerge, recordCopiedVideos, recordPlaylistAdditions, rememberRecentUses, removePlaylists, videosToCopy, type DuplicateGroup, type MergePlan, type Playlist, type PlaylistFilter, type PlaylistSort, type Privacy, type PrivacyFilter, type RecentUse } from "@/lib/playlists";
 import { clearPlaylistCache, readPlaylistCache, writePlaylistCache, type PlaylistCache } from "@/lib/playlist-cache";
 import { collectPlaylistVideoIds, isRateLimit, PlaylistVideoError } from "@/lib/collect-playlist-videos";
@@ -143,6 +143,7 @@ const EMPTY_BOOT: Boot = {
 };
 
 let bootCache: Boot | null = null;
+let clientOrigin = "";
 
 function readBoot(): Boot {
   if (bootCache) return bootCache;
@@ -162,7 +163,7 @@ function readBoot(): Boot {
     url: shared || sessionStorage.getItem(DRAFT_URL_KEY) || "",
     recent: readRecent(),
     sort: readSort(),
-    redirectUri: `${window.location.origin}/api/auth/callback`,
+    redirectUri: `${clientOrigin || window.location.origin}/api/auth/callback`,
     dark: document.documentElement.classList.contains("dark"),
     selected,
     setupOpen: Boolean(authMessage),
@@ -207,7 +208,11 @@ function mergeSummary(
   return parts.join(" ");
 }
 
-export function FanoutApp() {
+export function FanoutApp({ client = webClient }: { client?: FanoutClient } = {}) {
+  clientOrigin = client.origin;
+  const clientRef = useRef(client);
+  clientRef.current = client;
+  const [authGeneration, setAuthGeneration] = useState(0);
   const [status, setStatus] = useState<Status>("loading");
   const [channelTitle, setChannelTitle] = useState<string | null>(null);
   const [channelThumbnail, setChannelThumbnail] = useState<string | null>(null);
@@ -277,6 +282,20 @@ export function FanoutApp() {
     loadStoredVideosRef.current = loadStoredVideos;
   });
 
+  function api(path: string, init?: RequestInit) {
+    return clientRef.current.fetch(path, init);
+  }
+
+  function readPlaylist(playlistId: string, signal: AbortSignal) {
+    return collectPlaylistVideoIds(playlistId, signal, (path, init) => clientRef.current.fetch(path, init));
+  }
+
+  useEffect(() => {
+    return client.subscribeAuth?.(() => {
+      setAuthGeneration((value) => value + 1);
+    });
+  }, [client]);
+
   async function rememberPlaylists(
     payload: {
       status?: string;
@@ -327,7 +346,7 @@ export function FanoutApp() {
 
   async function loadPlaylists(options?: { reveal?: boolean }): Promise<"ok" | "unauthorized" | "error"> {
     setListError(null);
-    const response = await fetch("/api/playlists", { cache: "no-store" });
+    const response = await api("/api/playlists", { cache: "no-store" });
     const payload = await response.json().catch(() => null);
     if (!response.ok) {
       if (response.status === 401) {
@@ -418,7 +437,7 @@ export function FanoutApp() {
         const playlist = queue.shift();
         if (!playlist) break;
         try {
-          const videoIds = playlist.itemCount === 0 ? [] : await collectPlaylistVideoIds(playlist.id, signal);
+          const videoIds = playlist.itemCount === 0 ? [] : await readPlaylist(playlist.id, signal);
           if (signal.aborted) return;
           await storePlaylistVideos(playlist.id, videoIds);
           if (acceptCounts) accepted.add(playlist.id);
@@ -489,7 +508,7 @@ export function FanoutApp() {
   async function refreshPlaylist(id: string) {
     setRefreshingId(id);
     setRowError(null);
-    const response = await fetch(`/api/playlists/${encodeURIComponent(id)}`, { cache: "no-store" });
+    const response = await api(`/api/playlists/${encodeURIComponent(id)}`, { cache: "no-store" });
     const payload = await response.json().catch(() => null);
     if (!response.ok || !payload?.playlist) {
       setRefreshingId(null);
@@ -502,7 +521,7 @@ export function FanoutApp() {
     }
     const fresh = payload.playlist as Playlist;
     try {
-      const videoIds = fresh.itemCount === 0 ? [] : await collectPlaylistVideoIds(id, new AbortController().signal);
+      const videoIds = fresh.itemCount === 0 ? [] : await readPlaylist(id, new AbortController().signal);
       await storePlaylistVideos(id, videoIds);
     } catch (error) {
       if (!(error instanceof DOMException && error.name === "AbortError")) {
@@ -546,8 +565,12 @@ export function FanoutApp() {
     syncAbortRef.current?.abort();
     syncAbortRef.current = controller;
     const signal = controller.signal;
+    sessionEnded.current = false;
+    contentsLoaded.current = false;
+    contentsRef.current = new Map();
+    videoIndexRef.current = new Map();
     void (async () => {
-      const sessionResponse = await fetch("/api/session", { cache: "no-store", signal });
+      const sessionResponse = await api("/api/session", { cache: "no-store", signal });
       const session = await sessionResponse.json().catch(() => null);
       if (signal.aborted) return;
       let nextStatus: Status = "sample";
@@ -570,7 +593,7 @@ export function FanoutApp() {
           return;
         }
       }
-      const response = await fetch("/api/playlists", { cache: "no-store", signal });
+      const response = await api("/api/playlists", { cache: "no-store", signal });
       const payload = await response.json().catch(() => null);
       if (signal.aborted) return;
       if (!response.ok) {
@@ -597,10 +620,12 @@ export function FanoutApp() {
       if (signal.aborted || sessionEnded.current) return;
       showPlaylists(nextStatus);
     })().catch(() => {
-      if (!signal.aborted) setListError("Couldn't load playlists.");
+      if (signal.aborted) return;
+      setListError("Couldn't load playlists.");
+      setStatus((current) => (current === "loading" ? "signed_out" : current));
     });
     return () => controller.abort();
-  }, []);
+  }, [authGeneration]);
 
   useEffect(() => {
     const lookup = boot.url.trim();
@@ -608,7 +633,7 @@ export function FanoutApp() {
     const lookupId = videoLookup.current + 1;
     videoLookup.current = lookupId;
     const controller = new AbortController();
-    void fetch(`/api/video?url=${encodeURIComponent(lookup)}`, {
+    void api(`/api/video?url=${encodeURIComponent(lookup)}`, {
       cache: "no-store",
       signal: controller.signal,
     })
@@ -632,7 +657,7 @@ export function FanoutApp() {
         }
       });
     return () => controller.abort();
-  }, [boot.url]);
+  }, [boot.url, authGeneration]);
 
   useEffect(() => {
     function onKey(event: KeyboardEvent) {
@@ -700,7 +725,7 @@ export function FanoutApp() {
       controller.abort();
       window.clearTimeout(resumeTimer.current);
     };
-  }, [status, playlistIdsKey]);
+  }, [status, playlistIdsKey, authGeneration]);
 
   function clearVideoLink() {
     videoLookup.current += 1;
@@ -742,7 +767,7 @@ export function FanoutApp() {
     }
     setVideoLoading(true);
     setVideoError(null);
-    const response = await fetch(`/api/video?url=${encodeURIComponent(trimmed)}`, { cache: "no-store" });
+    const response = await api(`/api/video?url=${encodeURIComponent(trimmed)}`, { cache: "no-store" });
     const payload = await response.json().catch(() => null);
     if (lookup !== videoLookup.current) return;
     setVideoLoading(false);
@@ -819,7 +844,7 @@ export function FanoutApp() {
     const known = new Set(already);
     let remote: Result[] = [];
     if (pending.length > 0) {
-      const response = await fetch("/api/add", {
+      const response = await api("/api/add", {
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify({ url: video.id, playlistIds: pending }),
@@ -884,7 +909,8 @@ export function FanoutApp() {
   }
 
   async function signOut() {
-    await fetch("/api/auth/logout", { method: "POST" });
+    await api("/api/auth/logout", { method: "POST" });
+    await clientRef.current.onSignedOut?.();
     setSelectedOverride(new Set());
     setResults(null);
     setSavedAt(null);
@@ -1006,7 +1032,7 @@ export function FanoutApp() {
       }
 
       setMergeProgress(`Reading “${plan.target.title}”…`);
-      const targetIds = plan.target.itemCount === 0 ? [] : await collectPlaylistVideoIds(plan.target.id, new AbortController().signal);
+      const targetIds = plan.target.itemCount === 0 ? [] : await readPlaylist(plan.target.id, new AbortController().signal);
       const present = new Set(targetIds);
       await storePlaylistVideos(plan.target.id, targetIds);
       for (let index = 0; index < plan.sources.length; index += 1) {
@@ -1015,14 +1041,14 @@ export function FanoutApp() {
         setMergeProgress(
           `Copying playlist ${index + 1} of ${plan.sources.length} onto ${keptPhrase(plan)}…`,
         );
-        const sourceIds = source.itemCount === 0 ? [] : await collectPlaylistVideoIds(source.id, new AbortController().signal);
+        const sourceIds = source.itemCount === 0 ? [] : await readPlaylist(source.id, new AbortController().signal);
         const pending = videosToCopy(sourceIds, present);
         for (let offset = 0; offset < pending.length; offset += COPY_BATCH) {
           const batch = pending.slice(offset, offset + COPY_BATCH);
           setMergeProgress(
             `Copying playlist ${index + 1} of ${plan.sources.length}… ${Math.min(offset + batch.length, pending.length)} of ${pending.length} videos.`,
           );
-          const response = await fetch("/api/playlists/merge", {
+          const response = await api("/api/playlists/merge", {
             method: "POST",
             headers: { "content-type": "application/json" },
             body: JSON.stringify({ action: "copy", targetId: plan.target.id, videoIds: batch }),
@@ -1079,7 +1105,7 @@ export function FanoutApp() {
           continue;
         }
         setMergeProgress(`Deleting “${source.title}”…`);
-        const response = await fetch("/api/playlists/merge", {
+        const response = await api("/api/playlists/merge", {
           method: "POST",
           headers: { "content-type": "application/json" },
           body: JSON.stringify({ action: "delete", playlistId: source.id }),
@@ -1161,7 +1187,12 @@ export function FanoutApp() {
           </div>
         </header>
 
-        <AccountBar status={status} onSetup={() => setSetupOverride(true)} />
+        <AccountBar
+          status={status}
+          connectHref={client.connectHref}
+          onConnect={() => client.connect()}
+          onSetup={() => setSetupOverride(true)}
+        />
 
         {authMessage ? (
           <Notice tone="warn" onDismiss={() => setAuthDismissed(true)}>
@@ -1540,7 +1571,7 @@ export function FanoutApp() {
               <SkeletonRows />
             </div>
           ) : null}
-          {status === "signed_out" ? (
+          {status === "signed_out" && !listError ? (
             <EmptyState
               title="Connect YouTube to see your playlists"
               body="Only playlists that already exist on the channel you sign in with show up here."
@@ -1727,9 +1758,13 @@ function AccountAvatar({ thumbnail }: { thumbnail: string | null }) {
 
 function AccountBar({
   status,
+  connectHref,
+  onConnect,
   onSetup,
 }: {
   status: Status;
+  connectHref?: string;
+  onConnect: () => void;
   onSetup: () => void;
 }) {
   if (status === "loading") {
@@ -1739,9 +1774,15 @@ function AccountBar({
   if (status === "signed_out") {
     return (
       <div className="space-y-2">
-        <Button nativeButton={false} render={<a href="/api/auth/start" />} className="h-12 w-full text-base">
-          Connect YouTube
-        </Button>
+        {connectHref ? (
+          <Button nativeButton={false} render={<a href={connectHref} />} className="h-12 w-full text-base">
+            Connect YouTube
+          </Button>
+        ) : (
+          <Button type="button" className="h-12 w-full text-base" onClick={onConnect}>
+            Connect YouTube
+          </Button>
+        )}
         <Button type="button" variant="ghost" className="h-10 w-full" onClick={onSetup}>
           Redirect URI and checklist
         </Button>
@@ -1823,7 +1864,8 @@ function VideoCard({ video }: { video: Video }) {
   return (
     <div className="flex gap-3 rounded-xl border bg-background p-2">
       {/* Thumbnail host is fixed to i.ytimg.com from the validated video id. */}
-      <Image
+      {/* eslint-disable-next-line @next/next/no-img-element */}
+      <img
         src={video.thumbnail}
         alt=""
         width={128}

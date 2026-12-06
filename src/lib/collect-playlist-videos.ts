@@ -25,7 +25,11 @@ async function readErrorMessage(response: Response): Promise<string> {
   return compact.slice(0, 240) || "Couldn't read that playlist.";
 }
 
-export async function collectPlaylistVideoIds(playlistId: string, signal: AbortSignal): Promise<string[]> {
+export async function collectPlaylistVideoIds(
+  playlistId: string,
+  signal: AbortSignal,
+  api: (path: string, init?: RequestInit) => Promise<Response> = fetch,
+): Promise<string[]> {
   const ids: string[] = [];
   const seenIds = new Set<string>();
   const seenPages = new Set<string>();
@@ -34,7 +38,7 @@ export async function collectPlaylistVideoIds(playlistId: string, signal: AbortS
   for (let page = 0; page < 200; page += 1) {
     const params = new URLSearchParams({ playlistId });
     if (pageToken) params.set("pageToken", pageToken);
-    const response = await fetch(`/api/playlist-items?${params.toString()}`, { cache: "no-store", signal });
+    const response = await api(`/api/playlist-items?${params.toString()}`, { cache: "no-store", signal });
     if (!response.ok) {
       const message = await readErrorMessage(response);
       throw new PlaylistVideoError(response.status, message);

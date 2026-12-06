@@ -1,8 +1,8 @@
 import { cookies } from "next/headers";
 import { fetchChannel, googleClientSecret, googleConfigured, refreshAccessToken, YoutubeError } from "./google";
+import { bearerToken, SESSION_COOKIE, sessionSource } from "./extension-auth";
 import { safeEqual, seal, unseal } from "./seal";
 
-const SESSION_COOKIE = "fanout_session";
 const OAUTH_COOKIE = "fanout_oauth";
 const SESSION_MAX_AGE = 60 * 60 * 24 * 30;
 const OAUTH_MAX_AGE = 60 * 10;
@@ -16,10 +16,21 @@ export type Session = {
   channelThumbnail?: string;
 };
 
+export type RequestSession = {
+  session: Session | null;
+  nextSeal: string | null;
+};
+
 type OauthPending = {
   state: string;
   verifier: string;
   redirectUri?: string;
+};
+
+type OpenedSession = {
+  session: Session;
+  seal: string;
+  changed: boolean;
 };
 
 function cookieOptions(maxAge: number) {
@@ -55,11 +66,13 @@ export async function takeOauthPending(state: string): Promise<OauthPending | nu
   return pending;
 }
 
-export async function saveSession(session: Session): Promise<void> {
+export async function saveSession(session: Session): Promise<string | null> {
   const key = secret();
-  if (!key) return;
+  if (!key) return null;
   const jar = await cookies();
-  jar.set(SESSION_COOKIE, await seal(session, key), cookieOptions(SESSION_MAX_AGE));
+  const sealed = await seal(session, key);
+  jar.set(SESSION_COOKIE, sealed, cookieOptions(SESSION_MAX_AGE));
+  return sealed;
 }
 
 export async function clearSession(): Promise<void> {
@@ -67,18 +80,25 @@ export async function clearSession(): Promise<void> {
   jar.set(SESSION_COOKIE, "", cookieOptions(0));
 }
 
-export async function readSession(): Promise<Session | null> {
+async function cookieRaw(): Promise<string | null> {
+  if (!secret()) return null;
+  const jar = await cookies();
+  return jar.get(SESSION_COOKIE)?.value ?? null;
+}
+
+async function slideCookie(raw: string): Promise<void> {
+  const jar = await cookies();
+  jar.set(SESSION_COOKIE, raw, cookieOptions(SESSION_MAX_AGE));
+}
+
+async function openSeal(raw: string): Promise<OpenedSession | null> {
   const key = secret();
   if (!key) return null;
-  const jar = await cookies();
-  const raw = jar.get(SESSION_COOKIE)?.value;
-  if (!raw) return null;
   const session = await unseal<Session>(raw, key);
   if (!session?.refreshToken || !session.accessToken) return null;
 
   if (session.expiresAt > Date.now() + 60_000) {
-    jar.set(SESSION_COOKIE, raw, cookieOptions(SESSION_MAX_AGE));
-    return session;
+    return { session, seal: raw, changed: false };
   }
 
   try {
@@ -86,14 +106,47 @@ export async function readSession(): Promise<Session | null> {
     session.accessToken = refreshed.accessToken;
     session.expiresAt = refreshed.expiresAt;
     if (refreshed.refreshToken) session.refreshToken = refreshed.refreshToken;
-    await saveSession(session);
-    return session;
+    const sealed = await saveSession(session);
+    if (!sealed) return null;
+    return { session, seal: sealed, changed: true };
   } catch (error) {
     if (error instanceof YoutubeError && (error.status === 400 || error.status === 401)) {
       await clearSession();
     }
     return null;
   }
+}
+
+export async function readSession(): Promise<Session | null> {
+  const raw = await cookieRaw();
+  if (!raw) return null;
+  const opened = await openSeal(raw);
+  if (!opened) return null;
+  if (!opened.changed) await slideCookie(raw);
+  return opened.session;
+}
+
+export async function readRequestSession(request: Request): Promise<RequestSession> {
+  const token = bearerToken(request);
+  if (token) {
+    const opened = await openSeal(token);
+    if (!opened) return { session: null, nextSeal: null };
+    // Leave an unchanged cookie alone. The website may already have a newer seal.
+    return { session: opened.session, nextSeal: opened.changed ? opened.seal : null };
+  }
+  if (sessionSource(request) !== "cookie") return { session: null, nextSeal: null };
+  return { session: await readSession(), nextSeal: null };
+}
+
+export function withSessionSeal(response: Response, sealValue: string | null): Response {
+  if (!sealValue) return response;
+  const headers = new Headers(response.headers);
+  headers.set("X-Fanout-Session", sealValue);
+  return new Response(response.body, { status: response.status, headers });
+}
+
+export function jsonWithSession(body: unknown, auth: RequestSession, status = 200): Response {
+  return withSessionSeal(Response.json(body, { status }), auth.nextSeal);
 }
 
 export async function sessionFromTokens(
@@ -112,14 +165,14 @@ export async function sessionFromTokens(
   };
 }
 
-export async function ensureChannelThumbnail(session: Session): Promise<Session> {
-  if (session.channelThumbnail !== undefined) return session;
+export async function ensureChannelThumbnail(session: Session): Promise<{ session: Session; seal: string | null }> {
+  if (session.channelThumbnail !== undefined) return { session, seal: null };
   try {
     const channel = await fetchChannel(session.accessToken);
     const next = { ...session, channelThumbnail: channel.thumbnail ?? "" };
-    await saveSession(next);
-    return next;
+    const sealed = await saveSession(next);
+    return { session: next, seal: sealed };
   } catch {
-    return session;
+    return { session, seal: null };
   }
 }

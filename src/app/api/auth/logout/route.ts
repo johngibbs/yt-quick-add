@@ -1,13 +1,13 @@
-import { clearSession, readSession } from "@/lib/session";
+import { actionAllowed } from "@/lib/extension-auth";
 import { revokeToken } from "@/lib/google";
-import { sameOrigin } from "@/lib/origin";
+import { clearSession, readRequestSession } from "@/lib/session";
 
 export async function POST(request: Request) {
-  if (!sameOrigin(request)) {
+  if (!actionAllowed(request)) {
     return Response.json({ error: "This action has to start from YT Playlist Quick Add." }, { status: 403 });
   }
-  const session = await readSession();
+  const auth = await readRequestSession(request);
   await clearSession();
-  if (session?.refreshToken) await revokeToken(session.refreshToken);
+  if (auth.session?.refreshToken) await revokeToken(auth.session.refreshToken);
   return Response.json({ ok: true });
 }

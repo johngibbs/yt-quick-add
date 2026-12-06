@@ -1,95 +1,100 @@
+import { actionAllowed } from "@/lib/extension-auth";
 import { copyVideosToPlaylist, deletePlaylist, googleConfigured, YoutubeError } from "@/lib/google";
-import { sameOrigin } from "@/lib/origin";
 import { classifyPlaylistId } from "@/lib/playlists";
-import { readSession } from "@/lib/session";
+import { jsonWithSession, readRequestSession, type RequestSession } from "@/lib/session";
 import { parseVideoId } from "@/lib/video-id";
 
 const MAX_VIDEOS = 4;
 
 export async function POST(request: Request) {
-  if (!sameOrigin(request)) {
+  if (!actionAllowed(request)) {
     return Response.json({ error: "This action has to start from YT Playlist Quick Add." }, { status: 403 });
   }
+  const auth = await readRequestSession(request);
 
   let body: unknown;
   try {
     body = await request.json();
   } catch {
-    return Response.json({ error: "Missing merge details." }, { status: 400 });
+    return jsonWithSession({ error: "Missing merge details." }, auth, 400);
   }
 
   const record = body && typeof body === "object" ? (body as { action?: unknown; targetId?: unknown; playlistId?: unknown; videoIds?: unknown }) : {};
   if (record.action === "delete") {
-    return deleteSource(typeof record.playlistId === "string" ? record.playlistId : "");
+    return deleteSource(typeof record.playlistId === "string" ? record.playlistId : "", auth);
   }
   if (record.action !== "copy") {
-    return Response.json({ error: "That merge action isn't valid." }, { status: 400 });
+    return jsonWithSession({ error: "That merge action isn't valid." }, auth, 400);
   }
   return copyBatch(
     typeof record.targetId === "string" ? record.targetId : "",
     Array.isArray(record.videoIds) ? record.videoIds : [],
+    auth,
   );
 }
 
-async function copyBatch(targetId: string, videoIds: unknown[]) {
+async function copyBatch(targetId: string, videoIds: unknown[], auth: RequestSession) {
   if (classifyPlaylistId(targetId) !== "ok") {
-    return Response.json({ error: "The playlist that stays isn't valid." }, { status: 400 });
+    return jsonWithSession({ error: "The playlist that stays isn't valid." }, auth, 400);
   }
   if (videoIds.length === 0 || videoIds.length > MAX_VIDEOS) {
-    return Response.json({ error: `Copy 1 to ${MAX_VIDEOS} videos at a time.` }, { status: 400 });
+    return jsonWithSession({ error: `Copy 1 to ${MAX_VIDEOS} videos at a time.` }, auth, 400);
   }
   const ids: string[] = [];
   for (const id of videoIds) {
     if (typeof id !== "string" || parseVideoId(id) !== id || ids.includes(id)) {
-      return Response.json({ error: "One of those videos isn't valid." }, { status: 400 });
+      return jsonWithSession({ error: "One of those videos isn't valid." }, auth, 400);
     }
     ids.push(id);
   }
 
   if (!googleConfigured()) {
-    return Response.json({
-      sample: true,
-      stopped: null,
-      results: ids.map((videoId) => ({ videoId, status: "sample", message: "Sample only" })),
-    });
+    return jsonWithSession(
+      {
+        sample: true,
+        stopped: null,
+        results: ids.map((videoId) => ({ videoId, status: "sample", message: "Sample only" })),
+      },
+      auth,
+    );
   }
 
-  const session = await readSession();
+  const session = auth.session;
   if (!session) {
-    return Response.json({ error: "Connect YouTube first." }, { status: 401 });
+    return jsonWithSession({ error: "Connect YouTube first." }, auth, 401);
   }
 
   try {
     const copied = await copyVideosToPlaylist(session.accessToken, targetId, ids);
-    return Response.json({ sample: false, ...copied });
+    return jsonWithSession({ sample: false, ...copied }, auth);
   } catch (error) {
-    return youtubeFailure(error, "Couldn't copy those videos.");
+    return youtubeFailure(error, "Couldn't copy those videos.", auth);
   }
 }
 
-async function deleteSource(playlistId: string) {
+async function deleteSource(playlistId: string, auth: RequestSession) {
   if (classifyPlaylistId(playlistId) !== "ok") {
-    return Response.json({ error: "That playlist isn't valid." }, { status: 400 });
+    return jsonWithSession({ error: "That playlist isn't valid." }, auth, 400);
   }
   if (!googleConfigured()) {
-    return Response.json({ sample: true, deleted: true });
+    return jsonWithSession({ sample: true, deleted: true }, auth);
   }
-  const session = await readSession();
+  const session = auth.session;
   if (!session) {
-    return Response.json({ error: "Connect YouTube first." }, { status: 401 });
+    return jsonWithSession({ error: "Connect YouTube first." }, auth, 401);
   }
   try {
     await deletePlaylist(session.accessToken, playlistId);
-    return Response.json({ sample: false, deleted: true });
+    return jsonWithSession({ sample: false, deleted: true }, auth);
   } catch (error) {
-    return youtubeFailure(error, "Couldn't delete that playlist.");
+    return youtubeFailure(error, "Couldn't delete that playlist.", auth);
   }
 }
 
-function youtubeFailure(error: unknown, fallback: string) {
+function youtubeFailure(error: unknown, fallback: string, auth: RequestSession) {
   if (error instanceof YoutubeError && (error.status === 401 || error.reason === "invalidCredentials")) {
-    return Response.json({ error: "YouTube session expired. Connect again." }, { status: 401 });
+    return jsonWithSession({ error: "YouTube session expired. Connect again." }, auth, 401);
   }
   const message = error instanceof YoutubeError ? error.message : fallback;
-  return Response.json({ error: message }, { status: 502 });
+  return jsonWithSession({ error: message }, auth, 502);
 }
