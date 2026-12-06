@@ -1,13 +1,15 @@
 import { SESSION_COOKIE, SESSION_HEADER } from "@/lib/extension-auth";
+import { selectSessionCookie, shouldRefreshForCookieChange, type SessionCookieView } from "@/lib/extension-session-cookie";
 import { APP_ORIGIN } from "./config";
 import type { FanoutClient } from "@/ui/client";
 
 const SESSION_MAX_AGE_SECONDS = 60 * 60 * 24 * 30;
 
 type Browser = typeof chrome;
+type PartitionKey = chrome.cookies.CookiePartitionKey;
 
 let sealCache: string | null | undefined;
-let present: boolean | null = null;
+let activeCookie: SessionCookieView | null = null;
 let readGeneration = 0;
 let slidAt = 0;
 const listeners = new Set<() => void>();
@@ -21,29 +23,84 @@ function appHost(): string {
   return new URL(APP_ORIGIN).hostname;
 }
 
-function cookieMatches(cookie: chrome.cookies.Cookie): boolean {
-  return cookie.domain.replace(/^\./, "") === appHost();
+function appSite(): string {
+  return new URL(APP_ORIGIN).origin;
+}
+
+async function ignoreCookieMiss(run: () => Promise<unknown>): Promise<void> {
+  try {
+    await run();
+  } catch {
+    // This browser rejected the partition key, or the host is not permitted.
+  }
+}
+
+/**
+ * `cookies.get` without a partition key hides Partitioned cookies. The hosted
+ * session is HTTPS and can live in that jar; the open site still sends it.
+ * Localhost is HTTP, so its cookie stays unpartitioned and the plain get still finds it.
+ */
+async function collectSessionCookies(api: Browser): Promise<chrome.cookies.Cookie[]> {
+  const url = `${APP_ORIGIN}/`;
+  const host = appHost();
+  const origin = appSite();
+  const found: chrome.cookies.Cookie[] = [];
+  const add = (cookie: chrome.cookies.Cookie | null | undefined) => {
+    if (cookie) found.push(cookie);
+  };
+  const addAll = (cookies: chrome.cookies.Cookie[] | null | undefined) => {
+    if (cookies) found.push(...cookies);
+  };
+
+  await ignoreCookieMiss(async () => add(await api.cookies.get({ url, name: SESSION_COOKIE })));
+  await ignoreCookieMiss(async () => {
+    addAll(await api.cookies.getAll({ url, name: SESSION_COOKIE, partitionKey: {} }));
+  });
+  await ignoreCookieMiss(async () => {
+    addAll(await api.cookies.getAll({ domain: host, name: SESSION_COOKIE, partitionKey: {} }));
+  });
+
+  const partitions: PartitionKey[] = [
+    { topLevelSite: origin },
+    { topLevelSite: origin, hasCrossSiteAncestor: false },
+    { topLevelSite: origin, hasCrossSiteAncestor: true },
+  ];
+  for (const partitionKey of partitions) {
+    await ignoreCookieMiss(async () => add(await api.cookies.get({ url, name: SESSION_COOKIE, partitionKey })));
+  }
+  return found;
 }
 
 async function readCookie(): Promise<string | null> {
   const api = browser();
   if (!api) return null;
-  const cookie = await api.cookies.get({ url: `${APP_ORIGIN}/`, name: SESSION_COOKIE });
-  return cookie?.value || null;
+  const selected = selectSessionCookie(await collectSessionCookies(api), appHost(), appSite());
+  activeCookie = selected;
+  return selected?.value ?? null;
+}
+
+function partitionForWrite(): PartitionKey | undefined {
+  const key = activeCookie?.partitionKey;
+  if (!key?.topLevelSite) return undefined;
+  return key;
 }
 
 async function writeCookie(value: string): Promise<void> {
   const api = browser();
   if (!api) return;
-  await api.cookies.set({
-    url: `${APP_ORIGIN}/`,
-    name: SESSION_COOKIE,
-    value,
-    path: "/",
-    secure: APP_ORIGIN.startsWith("https:"),
-    httpOnly: true,
-    sameSite: "lax",
-    expirationDate: Math.floor(Date.now() / 1000) + SESSION_MAX_AGE_SECONDS,
+  const partitionKey = partitionForWrite();
+  await ignoreCookieMiss(async () => {
+    await api.cookies.set({
+      url: `${APP_ORIGIN}/`,
+      name: SESSION_COOKIE,
+      value,
+      path: "/",
+      secure: APP_ORIGIN.startsWith("https:"),
+      httpOnly: true,
+      sameSite: "lax",
+      expirationDate: Math.floor(Date.now() / 1000) + SESSION_MAX_AGE_SECONDS,
+      ...(partitionKey ? { partitionKey } : {}),
+    });
   });
 }
 
@@ -53,13 +110,12 @@ async function currentSeal(): Promise<string | null> {
   const value = await readCookie();
   if (generation !== readGeneration) return currentSeal();
   sealCache = value;
-  if (present === null) present = Boolean(value);
   return value;
 }
 
 function rememberSeal(value: string | null) {
   sealCache = value;
-  present = Boolean(value);
+  if (!value) activeCookie = null;
 }
 
 function notify() {
@@ -70,20 +126,10 @@ function watchCookies() {
   const api = browser();
   if (!api) return;
   api.cookies.onChanged.addListener((change) => {
-    if (change.cookie.name !== SESSION_COOKIE || !cookieMatches(change.cookie)) return;
-    const now = !change.removed && change.cookie.value.length > 0;
-    if (present === null) {
-      present = now;
-      if (!now) return;
-      readGeneration += 1;
-      sealCache = undefined;
-      notify();
-      return;
-    }
-    if (present === now) return;
+    if (!shouldRefreshForCookieChange(change, appHost(), appSite(), sealCache)) return;
     readGeneration += 1;
     sealCache = undefined;
-    present = now;
+    activeCookie = null;
     notify();
   });
 }
@@ -132,9 +178,26 @@ export const extensionClient: FanoutClient = {
   },
   async onSignedOut() {
     readGeneration += 1;
-    rememberSeal(null);
     const api = browser();
+    rememberSeal(null);
     if (!api) return;
-    await api.cookies.remove({ url: `${APP_ORIGIN}/`, name: SESSION_COOKIE });
+    const cookies = await collectSessionCookies(api);
+    const keys = new Map<string, PartitionKey | undefined>();
+    keys.set("", undefined);
+    for (const cookie of cookies) {
+      const key = cookie.partitionKey?.topLevelSite ? JSON.stringify(cookie.partitionKey) : "";
+      keys.set(key, cookie.partitionKey?.topLevelSite ? cookie.partitionKey : undefined);
+    }
+    await Promise.all(
+      [...keys.values()].map((partitionKey) =>
+        ignoreCookieMiss(() =>
+          api.cookies.remove({
+            url: `${APP_ORIGIN}/`,
+            name: SESSION_COOKIE,
+            ...(partitionKey ? { partitionKey } : {}),
+          }),
+        ),
+      ),
+    );
   },
 };
