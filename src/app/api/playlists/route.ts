@@ -1,50 +1,57 @@
 import { connection } from "next/server";
 import { googleConfigured, listPlaylists, YoutubeError } from "@/lib/google";
 import { SAMPLE_PLAYLISTS } from "@/lib/sample-playlists";
-import { readSession } from "@/lib/session";
+import { jsonWithSession, readRequestSession } from "@/lib/session";
 
-export async function GET() {
+export async function GET(request: Request) {
   await connection();
+  const auth = await readRequestSession(request);
   if (!googleConfigured()) {
-    return Response.json({
-      status: "sample",
-      sample: true,
-      channelTitle: null,
-      channelThumbnail: null,
-      playlists: SAMPLE_PLAYLISTS,
-    });
+    return jsonWithSession(
+      {
+        status: "sample",
+        sample: true,
+        channelTitle: null,
+        channelThumbnail: null,
+        playlists: SAMPLE_PLAYLISTS,
+      },
+      auth,
+    );
   }
 
-  const session = await readSession();
+  const session = auth.session;
   if (!session) {
-    return Response.json({
-      status: "signed_out",
-      sample: false,
-      channelTitle: null,
-      channelThumbnail: null,
-      playlists: [],
-    });
+    return jsonWithSession(
+      {
+        status: "signed_out",
+        sample: false,
+        channelTitle: null,
+        channelThumbnail: null,
+        playlists: [],
+      },
+      auth,
+    );
   }
 
   try {
     const { playlists, truncated } = await listPlaylists(session.accessToken);
-    return Response.json({
-      status: "connected",
-      sample: false,
-      channelId: session.channelId,
-      channelTitle: session.channelTitle,
-      channelThumbnail: session.channelThumbnail || null,
-      truncated,
-      playlists,
-    });
+    return jsonWithSession(
+      {
+        status: "connected",
+        sample: false,
+        channelId: session.channelId,
+        channelTitle: session.channelTitle,
+        channelThumbnail: session.channelThumbnail || null,
+        truncated,
+        playlists,
+      },
+      auth,
+    );
   } catch (error) {
     if (error instanceof YoutubeError && (error.status === 401 || error.reason === "invalidCredentials")) {
-      return Response.json(
-        { error: "YouTube session expired. Connect again." },
-        { status: 401 },
-      );
+      return jsonWithSession({ error: "YouTube session expired. Connect again." }, auth, 401);
     }
     const message = error instanceof YoutubeError ? error.message : "Couldn't load your playlists.";
-    return Response.json({ error: message }, { status: 502 });
+    return jsonWithSession({ error: message }, auth, 502);
   }
 }

@@ -1,46 +1,48 @@
 import { connection } from "next/server";
+import { actionAllowed } from "@/lib/extension-auth";
 import { googleConfigured, listPlaylistVideoPage, YoutubeError } from "@/lib/google";
-import { sameOrigin } from "@/lib/origin";
 import { classifyPlaylistId } from "@/lib/playlists";
-import { readSession } from "@/lib/session";
+import { jsonWithSession, readRequestSession } from "@/lib/session";
 
 export async function GET(request: Request) {
   await connection();
-  if (!sameOrigin(request)) {
+  if (!actionAllowed(request)) {
     return Response.json({ error: "This action has to start from YT Playlist Quick Add." }, { status: 403 });
   }
+  const auth = await readRequestSession(request);
   if (!googleConfigured()) {
-    return Response.json({ videoIds: [], nextPageToken: null });
+    return jsonWithSession({ videoIds: [], nextPageToken: null }, auth);
   }
-  const session = await readSession();
+  const session = auth.session;
   if (!session) {
-    return Response.json({ error: "Connect YouTube first." }, { status: 401 });
+    return jsonWithSession({ error: "Connect YouTube first." }, auth, 401);
   }
 
   const url = new URL(request.url);
   const playlistId = url.searchParams.get("playlistId") ?? "";
   const pageToken = url.searchParams.get("pageToken") ?? "";
   if (classifyPlaylistId(playlistId) !== "ok") {
-    return Response.json({ error: "That playlist isn't valid." }, { status: 400 });
+    return jsonWithSession({ error: "That playlist isn't valid." }, auth, 400);
   }
   if (pageToken.length > 2000) {
-    return Response.json({ error: "That page token isn't valid." }, { status: 400 });
+    return jsonWithSession({ error: "That page token isn't valid." }, auth, 400);
   }
 
   try {
     const page = await listPlaylistVideoPage(session.accessToken, playlistId, pageToken || undefined);
-    return Response.json(page);
+    return jsonWithSession(page, auth);
   } catch (error) {
     if (error instanceof YoutubeError && (error.reason === "rateLimitExceeded" || error.status === 429)) {
-      return Response.json(
+      return jsonWithSession(
         { error: "Too many requests. Slow down a little and try again in a minute." },
-        { status: 429 },
+        auth,
+        429,
       );
     }
     if (error instanceof YoutubeError && (error.status === 401 || error.reason === "invalidCredentials")) {
-      return Response.json({ error: "YouTube session expired. Connect again." }, { status: 401 });
+      return jsonWithSession({ error: "YouTube session expired. Connect again." }, auth, 401);
     }
     const message = error instanceof YoutubeError ? error.message : "Couldn't read that playlist.";
-    return Response.json({ error: message }, { status: 502 });
+    return jsonWithSession({ error: message }, auth, 502);
   }
 }
