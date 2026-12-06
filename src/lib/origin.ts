@@ -1,4 +1,6 @@
 const APP_HOST_SUFFIX = ".apps.grok.bot";
+/** Published app. A *.vercel.app host is the internal deployment and shows a Vercel login wall. */
+const PUBLISHED_APP_ORIGIN = "https://yt-quick-add.apps.grok.bot";
 
 function isSafeHost(host: string): boolean {
   return /^[a-z0-9.-]+(?::\d{1,5})?$/i.test(host);
@@ -41,6 +43,25 @@ function originFor(host: string): string {
   return `${isLocalHost(host) ? "http" : "https"}://${host}`;
 }
 
+function hostFromRequestUrl(request: Request): string | null {
+  try {
+    const host = new URL(request.url).host;
+    return isSafeHost(host) ? host : null;
+  } catch {
+    return null;
+  }
+}
+
+/** OAuth must not target the internal Vercel host. Localhost and other public hosts stay as they are. */
+function withoutPlatformHost(origin: string): string {
+  try {
+    if (isPlatformHost(new URL(origin).host)) return PUBLISHED_APP_ORIGIN;
+  } catch {
+    return origin;
+  }
+  return origin;
+}
+
 export function requestOrigin(request: Request): string {
   const browserHosts = [
     hostFromUrlHeader(request.headers.get("origin")),
@@ -50,7 +71,8 @@ export function requestOrigin(request: Request): string {
     ...hostsFromHeader(request.headers.get("x-forwarded-host")),
     ...hostsFromHeader(request.headers.get("host")),
   ];
-  const hosts = [...browserHosts, ...proxyHosts];
+  const urlHost = hostFromRequestUrl(request);
+  const hosts = urlHost ? [...browserHosts, ...proxyHosts, urlHost] : [...browserHosts, ...proxyHosts];
 
   const appHost = hosts.find(isAppHost);
   if (appHost) return originFor(appHost);
@@ -62,12 +84,13 @@ export function requestOrigin(request: Request): string {
   if (externalHost) return originFor(externalHost);
 
   const fallback = proxyHosts[0];
-  if (fallback) return originFor(fallback);
-  return new URL(request.url).origin;
+  if (fallback) return withoutPlatformHost(originFor(fallback));
+  if (urlHost) return withoutPlatformHost(originFor(urlHost));
+  return withoutPlatformHost(new URL(request.url).origin);
 }
 
 export function callbackUri(origin: string): string {
-  return `${origin}/api/auth/callback`;
+  return `${withoutPlatformHost(origin)}/api/auth/callback`;
 }
 
 export function safeCallbackUri(value: string | undefined, fallbackOrigin: string): string {

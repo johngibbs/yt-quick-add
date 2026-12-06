@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { requestOrigin, safeCallbackUri, sameOrigin } from "./origin";
+import { callbackUri, requestOrigin, safeCallbackUri, sameOrigin } from "./origin";
 
 const VERCEL = "yt-quick-add-apps-grok-example.vercel.app";
 const APP = "https://yt-quick-add.apps.grok.bot";
@@ -25,7 +25,30 @@ test("does not treat Google's referer as the app origin", () => {
       host: VERCEL,
     },
   });
-  assert.equal(requestOrigin(request), `https://${VERCEL}`);
+  assert.equal(requestOrigin(request), APP);
+  assert.equal(callbackUri(requestOrigin(request)), `${APP}/api/auth/callback`);
+});
+
+test("uses the published app when the request only carries the internal Vercel host", () => {
+  const deployment = "yt-quick-add-apps-grok-3gwyhqh9o-cursor-user63186133-2z7hpfg0.vercel.app";
+  const request = new Request(`https://${deployment}/api/auth/start`, {
+    headers: {
+      host: deployment,
+      "x-forwarded-host": deployment,
+      "x-forwarded-proto": "https",
+    },
+  });
+  assert.equal(requestOrigin(request), APP);
+  assert.equal(callbackUri(requestOrigin(request)), `${APP}/api/auth/callback`);
+  assert.equal(callbackUri(`https://${deployment}`), `${APP}/api/auth/callback`);
+});
+
+test("keeps a non-platform host", () => {
+  const request = new Request("https://preview.example.com/api/auth/start", {
+    headers: { host: "preview.example.com", "x-forwarded-host": "preview.example.com" },
+  });
+  assert.equal(requestOrigin(request), "https://preview.example.com");
+  assert.equal(callbackUri("https://preview.example.com"), "https://preview.example.com/api/auth/callback");
 });
 
 test("keeps local development on http localhost", () => {
@@ -91,8 +114,12 @@ test("rejects another app on the same parent domain", () => {
 test("reuses only a callback URI on the public app or localhost", () => {
   assert.equal(safeCallbackUri(`${APP}/api/auth/callback`, `https://${VERCEL}`), `${APP}/api/auth/callback`);
   assert.equal(
+    safeCallbackUri(`https://${VERCEL}/api/auth/callback`, `https://${VERCEL}`),
+    `${APP}/api/auth/callback`,
+  );
+  assert.equal(
     safeCallbackUri("https://accounts.google.com/api/auth/callback", `https://${VERCEL}`),
-    `https://${VERCEL}/api/auth/callback`,
+    `${APP}/api/auth/callback`,
   );
   assert.equal(
     safeCallbackUri("http://127.0.0.1:4317/api/auth/callback", "http://127.0.0.1:4317"),
