@@ -4,6 +4,11 @@ export type FanoutClient = {
   /** When set, Connect YouTube is a normal link. The extension opens a tab instead. */
   connectHref?: string;
   fetch(path: string, init?: RequestInit): Promise<Response>;
+  /**
+   * Side panel clipboard read. The website leaves this unset and uses the page
+   * clipboard, which can be briefly blocked until the page is reloaded.
+   */
+  readClipboard?: () => Promise<string>;
   connect(): void;
   /** Fires when sign-in or sign-out happens outside this page. */
   subscribeAuth?(listener: () => void): () => void;

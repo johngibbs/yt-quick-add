@@ -16,6 +16,8 @@ This folder is the Edge (and Chrome) side panel for YT Playlist Quick Add. The p
 4. Choose **Load unpacked** and select the `extension/dist` folder (the folder that contains `manifest.json` after the build).
 5. Pin **YT Playlist Quick Add** if Edge hid the toolbar button. Click it to open the side panel.
 
+Accept the clipboard permission if Edge asks when you reload. Paste reads the clipboard inside the side panel. Edge does not show the page clipboard prompt there, so the button stays blocked until `clipboardRead` is granted. Dismissing that prompt leaves Paste blocked, and a later reload does not grant it. Close the side panel and open it again after the reload so it runs the new build.
+
 The panel talks to `https://yt-quick-add.apps.grok.bot` and sends `fanout_session` with those requests. Its host permission is only that site, so it cannot read cookies on localhost. The website itself still runs at `http://127.0.0.1:4317`.
 
 ## Sign in

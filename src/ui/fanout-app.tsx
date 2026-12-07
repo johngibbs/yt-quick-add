@@ -755,6 +755,21 @@ export function FanoutApp({ client = webClient }: { client?: FanoutClient } = {}
     setSelectedOverride(new Set());
   }
 
+  async function pasteVideoLink() {
+    // The side panel passes its own reader. The website keeps the page clipboard,
+    // including when that read is briefly blocked.
+    const read = clientRef.current.readClipboard ?? (() => navigator.clipboard.readText());
+    let text: string;
+    try {
+      text = await read();
+    } catch {
+      setVideoError("Clipboard is blocked. Tap the field and paste the link.");
+      return;
+    }
+    setUrlOverride(text);
+    await resolveVideo(text);
+  }
+
   async function resolveVideo(value: string) {
     const lookup = videoLookup.current + 1;
     videoLookup.current = lookup;
@@ -1271,15 +1286,7 @@ export function FanoutApp({ client = webClient }: { client?: FanoutClient } = {}
               type="button"
               variant="outline"
               className="h-12 shrink-0 px-3"
-              onClick={async () => {
-                try {
-                  const text = await navigator.clipboard.readText();
-                  setUrlOverride(text);
-                  await resolveVideo(text);
-                } catch {
-                  setVideoError("Clipboard is blocked. Tap the field and paste the link.");
-                }
-              }}
+              onClick={() => void pasteVideoLink()}
             >
               <ClipboardPaste />
               Paste
