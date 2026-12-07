@@ -1,5 +1,6 @@
 import { SESSION_COOKIE, SESSION_HEADER } from "@/lib/extension-auth";
 import { selectSessionCookie, shouldRefreshForCookieChange, type SessionCookieView } from "@/lib/extension-session-cookie";
+import { readSidePanelClipboard } from "@/lib/read-clipboard";
 import { APP_ORIGIN } from "./config";
 import type { FanoutClient } from "@/ui/client";
 
@@ -176,6 +177,7 @@ async function extensionFetch(path: string, init?: RequestInit): Promise<Respons
 export const extensionClient: FanoutClient = {
   origin: APP_ORIGIN,
   fetch: extensionFetch,
+  readClipboard: readSidePanelClipboard,
   connect() {
     const url = `${APP_ORIGIN}/api/auth/start`;
     const api = tabsBrowser();
