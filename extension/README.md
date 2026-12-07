@@ -16,7 +16,7 @@ This folder is the Edge (and Chrome) side panel for YT Playlist Quick Add. The p
 4. Choose **Load unpacked** and select the `extension/dist` folder (the folder that contains `manifest.json` after the build).
 5. Pin **YT Playlist Quick Add** if Edge hid the toolbar button. Click it to open the side panel.
 
-The panel talks to `https://yt-quick-add.apps.grok.bot`. To use a local server instead, change `APP_ORIGIN` in `extension/src/config.ts` to `http://127.0.0.1:4317`, rebuild, and reload the extension on `edge://extensions`. The local server has to be this version of the app.
+The panel talks to `https://yt-quick-add.apps.grok.bot` and sends `fanout_session` with those requests. Its host permission is only that site, so it cannot read cookies on localhost. The website itself still runs at `http://127.0.0.1:4317`.
 
 ## Sign in
 
