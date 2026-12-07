@@ -49,6 +49,20 @@ test("lets the extension act with the seal and not with the website cookie", () 
   assert.equal(sessionSource(signedOutPanel), "none");
 });
 
+test("treats a panel GET with no Origin as the website cookie session", () => {
+  const panel = new Request(`${APP}/api/session`, {
+    headers: { "sec-fetch-site": "none", "sec-fetch-mode": "cors" },
+  });
+  assert.equal(sessionSource(panel), "cookie");
+  assert.equal(actionAllowed(panel), true);
+
+  const crossSite = new Request(`${APP}/api/session`, {
+    headers: { "sec-fetch-site": "cross-site" },
+  });
+  assert.equal(sessionSource(crossSite), "none");
+  assert.equal(actionAllowed(crossSite), false);
+});
+
 test("does not treat a bearer header on the website as a cookie session", () => {
   const request = post({
     origin: APP,

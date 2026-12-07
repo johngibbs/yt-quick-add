@@ -2,10 +2,9 @@ import { SESSION_COOKIE } from "./extension-auth";
 
 /**
  * A session cookie as the extension cookies API reports it.
- * `chrome.cookies.get` without a partition key only returns unpartitioned cookies.
- * The hosted app is HTTPS, so the browser can store `fanout_session` in a partition
- * (the page still sends it on a first-party load). Localhost is HTTP, so its cookie
- * cannot be partitioned and stays in the unpartitioned jar.
+ * The hosted cookie is first-party and unpartitioned. An unpartitioned cookie is
+ * preferred. A partitioned copy is only used when that jar is empty. Localhost is
+ * HTTP, so its cookie cannot be partitioned.
  */
 export type SessionCookieView = {
   name: string;
@@ -57,9 +56,8 @@ function belongsToApp(cookie: SessionCookieView, host: string, origin: string): 
 
 /**
  * Pick the seal the open app is using.
- * An unpartitioned cookie wins, which is the localhost jar and what `cookies.get` already returns.
- * When that jar is empty, use the partition for this origin. That is the copy a first-party
- * Partitioned cookie lives in, and the copy `cookies.get` omits.
+ * The unpartitioned cookie wins. That is the hosted first-party cookie and the localhost cookie.
+ * A partitioned copy is used only when the unpartitioned jar has none.
  */
 export function selectSessionCookie<T extends SessionCookieView>(
   cookies: readonly T[],
