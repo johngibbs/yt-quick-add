@@ -1371,7 +1371,7 @@ export function FanoutApp({ client = webClient }: { client?: FanoutClient } = {}
               {titleQuery.error}
             </p>
           ) : null}
-          <div className="flex gap-2 overflow-x-auto">
+          <div className="playlist-filters flex gap-2 overflow-x-auto" data-playlist-filters>
             {PRIVACY_FILTERS.map((filter) => (
               <Button
                 key={filter.id}

@@ -49,6 +49,7 @@
 }
 
 :root {
+  color-scheme: light;
   --background: oklch(0.972 0.012 86);
   --foreground: oklch(0.24 0.02 52);
   --card: oklch(0.993 0.006 90);
@@ -84,6 +85,7 @@
 }
 
 .dark {
+  color-scheme: dark;
   --background: oklch(0.19 0.012 55);
   --foreground: oklch(0.96 0.01 90);
   --card: oklch(0.23 0.014 55);
@@ -132,4 +134,30 @@
 
 .font-display {
   font-family: var(--font-fanout-display), Georgia, "Times New Roman", serif;
+}
+
+/* The filter chips scroll sideways in a narrow pane. A native bar otherwise
+   stays the light-theme gray on the dark page. */
+.playlist-filters {
+  scrollbar-width: thin;
+  scrollbar-color: color-mix(in oklch, var(--foreground) 42%, transparent) transparent;
+}
+
+.playlist-filters::-webkit-scrollbar {
+  height: 8px;
+}
+
+.playlist-filters::-webkit-scrollbar-button {
+  display: none;
+  width: 0;
+  height: 0;
+}
+
+.playlist-filters::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.playlist-filters::-webkit-scrollbar-thumb {
+  background-color: color-mix(in oklch, var(--foreground) 42%, transparent);
+  border-radius: 999px;
 }
