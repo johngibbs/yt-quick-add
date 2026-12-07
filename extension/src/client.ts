@@ -14,8 +14,13 @@ let readGeneration = 0;
 let slidAt = 0;
 const listeners = new Set<() => void>();
 
-function browser(): Browser | null {
-  if (typeof chrome === "undefined" || !chrome.cookies || !chrome.tabs || !chrome.sidePanel) return null;
+function cookiesBrowser(): Browser | null {
+  if (typeof chrome === "undefined" || !chrome.cookies) return null;
+  return chrome;
+}
+
+function tabsBrowser(): Browser | null {
+  if (typeof chrome === "undefined" || !chrome.tabs) return null;
   return chrome;
 }
 
@@ -36,9 +41,11 @@ async function ignoreCookieMiss(run: () => Promise<unknown>): Promise<void> {
 }
 
 /**
- * `cookies.get` without a partition key hides Partitioned cookies. The hosted
- * session is HTTPS and can live in that jar; the open site still sends it.
- * Localhost is HTTP, so its cookie stays unpartitioned and the plain get still finds it.
+ * The hosted session cookie is first-party and unpartitioned. Listing by name
+ * does not depend on a URL match. The URL lookup and the partition lookups are
+ * extra copies of the same jar; a browser that rejects a partition key is ignored.
+ * Localhost stays unpartitioned, and the host filter keeps it separate from the
+ * hosted cookie.
  */
 async function collectSessionCookies(api: Browser): Promise<chrome.cookies.Cookie[]> {
   const url = `${APP_ORIGIN}/`;
@@ -52,6 +59,8 @@ async function collectSessionCookies(api: Browser): Promise<chrome.cookies.Cooki
     if (cookies) found.push(...cookies);
   };
 
+  await ignoreCookieMiss(async () => addAll(await api.cookies.getAll({ name: SESSION_COOKIE })));
+  await ignoreCookieMiss(async () => addAll(await api.cookies.getAll({ domain: host, name: SESSION_COOKIE })));
   await ignoreCookieMiss(async () => add(await api.cookies.get({ url, name: SESSION_COOKIE })));
   await ignoreCookieMiss(async () => {
     addAll(await api.cookies.getAll({ url, name: SESSION_COOKIE, partitionKey: {} }));
@@ -72,7 +81,7 @@ async function collectSessionCookies(api: Browser): Promise<chrome.cookies.Cooki
 }
 
 async function readCookie(): Promise<string | null> {
-  const api = browser();
+  const api = cookiesBrowser();
   if (!api) return null;
   const selected = selectSessionCookie(await collectSessionCookies(api), appHost(), appSite());
   activeCookie = selected;
@@ -86,7 +95,7 @@ function partitionForWrite(): PartitionKey | undefined {
 }
 
 async function writeCookie(value: string): Promise<void> {
-  const api = browser();
+  const api = cookiesBrowser();
   if (!api) return;
   const partitionKey = partitionForWrite();
   await ignoreCookieMiss(async () => {
@@ -123,7 +132,7 @@ function notify() {
 }
 
 function watchCookies() {
-  const api = browser();
+  const api = cookiesBrowser();
   if (!api) return;
   api.cookies.onChanged.addListener((change) => {
     if (!shouldRefreshForCookieChange(change, appHost(), appSite(), sealCache)) return;
@@ -143,7 +152,11 @@ async function extensionFetch(path: string, init?: RequestInit): Promise<Respons
   const response = await fetch(`${APP_ORIGIN}${path}`, {
     ...init,
     headers,
-    credentials: "omit",
+    // A panel GET has no Origin and Sec-Fetch-Site: none. This app already
+    // treats that as a cookie session. Omit dropped fanout_session, so the
+    // panel stayed signed out. Include sends the first-party cookie. The
+    // bearer still covers playlist changes: those POSTs carry an extension Origin.
+    credentials: "include",
   });
   const next = response.headers.get(SESSION_HEADER);
   if (next && next !== seal) {
@@ -165,7 +178,7 @@ export const extensionClient: FanoutClient = {
   fetch: extensionFetch,
   connect() {
     const url = `${APP_ORIGIN}/api/auth/start`;
-    const api = browser();
+    const api = tabsBrowser();
     if (api) {
       void api.tabs.create({ url });
       return;
@@ -178,7 +191,7 @@ export const extensionClient: FanoutClient = {
   },
   async onSignedOut() {
     readGeneration += 1;
-    const api = browser();
+    const api = cookiesBrowser();
     rememberSeal(null);
     if (!api) return;
     const cookies = await collectSessionCookies(api);
