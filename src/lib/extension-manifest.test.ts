@@ -11,9 +11,8 @@ const manifest = JSON.parse(readFileSync(`${root}/extension/public/manifest.json
 const client = readFileSync(`${root}/extension/src/client.ts`, "utf8");
 const config = readFileSync(`${root}/extension/src/config.ts`, "utf8");
 
-test("panel remembers its width on this device", () => {
+test("the extension opens in the side panel", () => {
   assert.ok(manifest.permissions.includes("sidePanel"));
-  assert.ok(manifest.permissions.includes("storage"));
 });
 
 test("shipped extension can reach the published app and not localhost cookies", () => {
