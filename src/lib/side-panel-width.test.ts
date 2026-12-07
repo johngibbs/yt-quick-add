@@ -5,6 +5,7 @@ import {
   SIDE_PANEL_WIDTH_KEY,
   choosePanelWidth,
   isSidePanelWindow,
+  panelPlacement,
   rememberedPanelWidth,
   sidePanelWidthSetter,
   storedPanelWidth,
@@ -62,6 +63,68 @@ test("the browser window that contains the panel is not resized", () => {
       innerWidth: 348,
     }),
     { width: null, via: "none" },
+  );
+});
+
+test("a docked panel stores the pane and does not resize the browser that contains it", () => {
+  // Live Chromium side panel: outerWidth and windows.getCurrent().width are the browser.
+  assert.equal(isSidePanelWindow(1568, 1568, 360), false);
+  const live = {
+    context: "side-panel" as const,
+    inTab: false,
+    windowWidth: 1568,
+    outerWidth: 1568,
+    innerWidth: 360,
+  };
+  assert.equal(panelPlacement(live), "docked");
+  // Edge can answer tabs.getCurrent() with the active tab. The pane is still the narrow document.
+  assert.equal(panelPlacement({ ...live, context: "unknown", inTab: true }), "docked");
+  // The tab of this page beside an open panel is wide. Leave that window alone.
+  assert.equal(
+    panelPlacement({ context: "tab", inTab: true, windowWidth: 1568, outerWidth: 1568, innerWidth: 1150 }),
+    "tab",
+  );
+  assert.equal(
+    panelPlacement({ context: "unknown", inTab: true, windowWidth: 1440, outerWidth: 1440, innerWidth: 1420 }),
+    "tab",
+  );
+
+  const grown = choosePanelWidth({
+    ...panel,
+    remembered: null,
+    windowId: 3,
+    windowWidth: 1568,
+    outerWidth: 1568,
+    innerWidth: 360,
+    docked: true,
+  });
+  assert.equal(grown.via, "document");
+  assert.equal(grown.width, 360 + widthIncreaseForFilters(143));
+  assert.notEqual(grown.via, "window");
+
+  assert.deepEqual(
+    choosePanelWidth({
+      ...panel,
+      remembered: 380,
+      windowWidth: 1568,
+      outerWidth: 1568,
+      innerWidth: 360,
+      overflow: 0,
+      docked: true,
+    }),
+    { width: 380, via: "document" },
+  );
+  assert.deepEqual(
+    choosePanelWidth({
+      ...panel,
+      remembered: null,
+      windowWidth: 1568,
+      outerWidth: 1568,
+      innerWidth: 360,
+      overflow: null,
+      docked: true,
+    }),
+    { width: DEFAULT_SIDE_PANEL_CONTENT_WIDTH, via: "document" },
   );
 });
 

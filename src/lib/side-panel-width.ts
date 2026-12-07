@@ -34,11 +34,13 @@ export function storedPanelWidth(stored: unknown): number | null {
 
 /**
  * True when `windowWidth` is the side panel's own window.
- * The browser window that contains a docked panel is wider than the panel document by the page.
+ * A docked panel reports the browser as outerWidth and windows.getCurrent(), and the pane as innerWidth.
+ * Those two differ by the page, not by a border, so that window must not be resized.
  */
 export function isSidePanelWindow(windowWidth: number | undefined, outerWidth: number, innerWidth: number): boolean {
   if (typeof windowWidth !== "number" || !Number.isFinite(windowWidth)) return false;
   if (windowWidth < MIN_PANEL_WIDTH || windowWidth > MAX_PANEL_WIDTH) return false;
+  if (innerWidth > 0 && outerWidth - innerWidth > 200) return false;
   const near = (value: number) => Number.isFinite(value) && value > 0 && Math.abs(windowWidth - value) <= PANEL_WINDOW_TOLERANCE;
   return near(outerWidth) || near(innerWidth);
 }
@@ -50,9 +52,18 @@ export function widthIncreaseForFilters(overflow: number): number {
 
 export type PanelWidthChoice = {
   width: number | null;
-  /** "window" updates the panel's browser window. "sidePanel" uses a width setter, when the browser has one. */
-  via: "sidePanel" | "window" | "none";
+  /**
+   * "window" updates a browser window that is the panel itself.
+   * "document" resizes the side-panel document. Edge docks the panel inside the
+   * browser window, so chrome.windows.getCurrent() is that wide window and must not be updated.
+   * "sidePanel" uses a width setter, when the browser has one.
+   */
+  via: "sidePanel" | "window" | "document" | "none";
 };
+
+export type PanelContext = "side-panel" | "tab" | "unknown";
+
+export type PanelPlacement = "tab" | "panel-window" | "docked" | "other";
 
 type WidthInput = {
   remembered: number | null;
@@ -63,8 +74,40 @@ type WidthInput = {
   /** null until the chip row has been laid out. */
   overflow: number | null;
   inTab: boolean;
+  /**
+   * The page is the docked side panel. Its width is innerWidth.
+   * outerWidth and windows.getCurrent() are the browser, and updating that window would resize the browser.
+   */
+  docked?: boolean;
   sidePanelCanSetWidth: boolean;
 };
+
+/**
+ * Where this document lives.
+ * Edge's side panel reports the active tab from tabs.getCurrent() and the browser from windows.getCurrent().
+ * A SIDE_PANEL context is the panel even then. A large gap alone is not enough when this document is a tab.
+ */
+export function panelPlacement(input: {
+  context: PanelContext;
+  inTab: boolean;
+  windowWidth: number | undefined;
+  outerWidth: number;
+  innerWidth: number;
+}): PanelPlacement {
+  const panelWindow = isSidePanelWindow(input.windowWidth, input.outerWidth, input.innerWidth);
+  if (input.context === "side-panel") return panelWindow ? "panel-window" : "docked";
+
+  // Edge's side panel can answer tabs.getCurrent() with the active tab.
+  // The pane is still the narrow document; the tab beside it is not.
+  const gap = (input.windowWidth ?? 0) - input.innerWidth;
+  const narrowPane =
+    input.innerWidth > 0 && input.windowWidth !== undefined && gap > 400 && input.innerWidth < input.windowWidth * 0.6;
+  if (narrowPane && input.context !== "tab") return "docked";
+
+  if (input.context === "tab" || (input.context === "unknown" && input.inTab)) return "tab";
+  if (panelWindow) return "panel-window";
+  return "other";
+}
 
 /**
  * Width to apply when the panel opens.
@@ -76,15 +119,31 @@ export function choosePanelWidth(input: WidthInput): PanelWidthChoice {
   if (input.inTab) return { width: null, via: "none" };
 
   const panelWindow = isSidePanelWindow(input.windowWidth, input.outerWidth, input.innerWidth);
-  const desired = desiredPanelWidth(input, panelWindow);
+  const docked = input.docked === true && !panelWindow;
+  const desired = docked ? dockedPanelWidth(input) : desiredPanelWidth(input, panelWindow);
   if (desired === null) return { width: null, via: "none" };
   if (panelWindow && input.windowWidth !== undefined && Math.abs(desired - input.windowWidth) <= 1) {
     return { width: null, via: "none" };
   }
+  if (docked && Math.abs(desired - input.innerWidth) <= 1) return { width: null, via: "none" };
 
   if (input.sidePanelCanSetWidth) return { width: desired, via: "sidePanel" };
   if (panelWindow && input.windowId !== undefined) return { width: desired, via: "window" };
+  if (docked) return { width: desired, via: "document" };
   return { width: null, via: "none" };
+}
+
+/** The docked pane's width is innerWidth. outerWidth is the browser that contains it. */
+function dockedPanelWidth(input: WidthInput): number | null {
+  if (input.remembered !== null) return input.remembered;
+  if (input.overflow === null) {
+    if (input.innerWidth >= DEFAULT_SIDE_PANEL_CONTENT_WIDTH) return null;
+    return DEFAULT_SIDE_PANEL_CONTENT_WIDTH;
+  }
+  const increase = widthIncreaseForFilters(input.overflow);
+  if (increase === 0) return null;
+  if (input.innerWidth > 0) return Math.round(input.innerWidth + increase);
+  return DEFAULT_SIDE_PANEL_CONTENT_WIDTH;
 }
 
 function desiredPanelWidth(input: WidthInput, panelWindow: boolean): number | null {
@@ -124,10 +183,36 @@ export function sidePanelWidthSetter(api: object | null | undefined): ((width: n
   return null;
 }
 
+/** A real panel window the size of this pane. The normal browser window is never a match. */
+async function panelSizedWindow(
+  outerWidth: number,
+  innerWidth: number,
+  browserWindowId: number | undefined,
+): Promise<chrome.windows.Window | null> {
+  if (innerWidth <= 0) return null;
+  try {
+    const windows = await chrome.windows.getAll({ windowTypes: ["panel"] });
+    return (
+      windows.find((item) => {
+        if (item.id === undefined || item.id === browserWindowId || item.type !== "panel") return false;
+        if (typeof item.width !== "number") return false;
+        if (Math.abs(item.width - innerWidth) <= PANEL_WINDOW_TOLERANCE) return true;
+        return outerWidth - innerWidth <= 200 && Math.abs(item.width - outerWidth) <= PANEL_WINDOW_TOLERANCE;
+      }) ?? null
+    );
+  } catch {
+    return null;
+  }
+}
+
 /**
  * Opens the panel at the stored width, or wide enough for the filter chips,
- * and records later drags. Runs in the side panel page: from there the panel
- * width is the current browser window, when the browser reports it that way.
+ * and records later drags.
+ * In Edge the panel is docked: windows.getCurrent() and outerWidth are the browser,
+ * and the pane is innerWidth. A drag changes innerWidth, which is what we store.
+ * The Side Panel API has no width field. A panel-type window is updated when one
+ * exists; otherwise the document is resized. The browser window is put back if
+ * that resize changes it.
  */
 export function installSidePanelWidth(target: Window = window): () => void {
   if (typeof chrome === "undefined" || !chrome.windows?.getCurrent || !chrome.storage?.local) return () => {};
@@ -135,6 +220,11 @@ export function installSidePanelWidth(target: Window = window): () => void {
   let disposed = false;
   let persist = false;
   let saveTimer = 0;
+  let where: PanelPlacement = "other";
+  /** innerWidth after the last apply or save. A later change is the user dragging the panel edge. */
+  let baseline = 0;
+  /** Pane width left by the last open. A later drag is the user's, and a click must not resize over it. */
+  let openedAt = target.innerWidth;
   const ac = new AbortController();
 
   const overflowOf = (): number | null => {
@@ -161,6 +251,55 @@ export function installSidePanelWidth(target: Window = window): () => void {
     }
   };
 
+  const readContext = async (): Promise<PanelContext> => {
+    const getContexts = chrome.runtime?.getContexts;
+    if (!getContexts) return "unknown";
+    try {
+      const contexts = await getContexts({ contextTypes: ["SIDE_PANEL", "TAB"] });
+      const path = target.location.href.split("?")[0];
+      const mine = contexts.filter((context) => (context.documentUrl ?? "").split("?")[0] === path);
+      const side = mine.some((context) => context.contextType === "SIDE_PANEL");
+      const asTab = mine.some((context) => context.contextType === "TAB");
+      // A tab of this page can be open beside the panel. tabs.getCurrent() is set
+      // for that tab and unset for the panel, even when both share the path.
+      if ((await inTab()) && asTab) return "tab";
+      if (side) return "side-panel";
+      if (asTab) return "tab";
+    } catch {
+      // Older browsers leave the placement to the window-size check.
+    }
+    return "unknown";
+  };
+
+  const resizeDocument = async (width: number) => {
+    const html = target.document.documentElement;
+    const before = target.innerWidth;
+    html.style.minWidth = `${width}px`;
+    await new Promise((resolve) => target.requestAnimationFrame(() => resolve(undefined)));
+    if (disposed) return;
+    if (target.innerWidth > before + 8) return;
+
+    html.style.minWidth = "";
+    const height = target.outerHeight > 0 ? target.outerHeight : target.innerHeight;
+    try {
+      target.resizeTo(width, Math.max(height, 1));
+    } catch {
+      // resizeTo can throw when the view has no window frame. The drag is still recorded.
+    }
+  };
+
+  const restoreBrowserWidth = async (browser: chrome.windows.Window | undefined) => {
+    if (browser?.id === undefined || browser.width === undefined) return;
+    try {
+      const after = await chrome.windows.getCurrent();
+      if (after.id === browser.id && after.width !== undefined && Math.abs(after.width - browser.width) > 20) {
+        await chrome.windows.update(browser.id, { width: browser.width });
+      }
+    } catch {
+      // The browser window was not ours to put back.
+    }
+  };
+
   const apply = async () => {
     if (disposed) return;
     persist = false;
@@ -171,29 +310,37 @@ export function installSidePanelWidth(target: Window = window): () => void {
     });
     if (disposed) return;
 
-    let current: chrome.windows.Window;
+    let current: chrome.windows.Window | undefined;
     try {
       current = await chrome.windows.getCurrent();
     } catch {
-      persist = true;
-      return;
+      current = undefined;
     }
     if (disposed) return;
 
+    const placement = panelPlacement({
+      context: await readContext(),
+      inTab: await inTab(),
+      windowWidth: current?.width,
+      outerWidth: target.outerWidth,
+      innerWidth: target.innerWidth,
+    });
+    where = placement;
     const choice = choosePanelWidth({
       remembered,
-      windowId: current.id,
-      windowWidth: current.width,
+      windowId: current?.id,
+      windowWidth: current?.width,
       outerWidth: target.outerWidth,
       innerWidth: target.innerWidth,
       overflow: overflowOf(),
-      inTab: await inTab(),
+      inTab: placement === "tab" || placement === "other",
+      docked: placement === "docked",
       sidePanelCanSetWidth: sidePanelWidthSetter(chrome.sidePanel) !== null,
     });
 
-    const panelWindow = isSidePanelWindow(current.width, target.outerWidth, target.innerWidth);
+    const panelWindow = isSidePanelWindow(current?.width, target.outerWidth, target.innerWidth);
     const resizeWindow = async () => {
-      if (!panelWindow || choice.width === null || current.id === undefined) return;
+      if (!panelWindow || choice.width === null || current?.id === undefined) return;
       await chrome.windows.update(current.id, { width: choice.width });
     };
     try {
@@ -203,17 +350,55 @@ export function installSidePanelWidth(target: Window = window): () => void {
           try {
             await setter(choice.width);
           } catch {
-            await resizeWindow();
+            if (placement === "docked") {
+              await resizeDocument(choice.width);
+              await restoreBrowserWidth(current);
+            } else {
+              await resizeWindow();
+            }
           }
+        } else if (placement === "docked") {
+          await resizeDocument(choice.width);
+          await restoreBrowserWidth(current);
         } else {
           await resizeWindow();
         }
       } else if (choice.via === "window") {
         await resizeWindow();
+      } else if (choice.via === "document" && choice.width !== null) {
+        const separate = await panelSizedWindow(target.outerWidth, target.innerWidth, current?.id);
+        if (separate?.id !== undefined) {
+          try {
+            await chrome.windows.update(separate.id, { width: choice.width });
+          } catch {
+            await resizeDocument(choice.width);
+            await restoreBrowserWidth(current);
+          }
+        } else {
+          await resizeDocument(choice.width);
+          await restoreBrowserWidth(current);
+        }
       }
     } catch {
       // The browser refused the resize. The chip row still scrolls in theme colors.
     }
+    baseline = target.innerWidth;
+    const landed =
+      choice.width !== null &&
+      (placement === "panel-window"
+        ? Math.abs(target.innerWidth - choice.width) <= 80
+        : Math.abs(target.innerWidth - choice.width) <= 24);
+    if (landed && choice.width !== null && placement !== "tab" && placement !== "other") {
+      const width = rememberedPanelWidth(placement === "panel-window" ? choice.width : target.innerWidth);
+      if (width !== null) {
+        try {
+          await chrome.storage.local.set({ [SIDE_PANEL_WIDTH_KEY]: width });
+        } catch {
+          // The drag listener records the next width the panel actually keeps.
+        }
+      }
+    }
+    openedAt = target.innerWidth;
     persist = true;
   };
 
@@ -222,17 +407,24 @@ export function installSidePanelWidth(target: Window = window): () => void {
     target.clearTimeout(saveTimer);
     saveTimer = target.setTimeout(() => {
       void (async () => {
-        if (!persist || disposed || (await inTab())) return;
+        if (!persist || disposed) return;
+        const width = rememberedPanelWidth(target.innerWidth);
+        // Ignore the open itself. A drag moves the pane off the width apply left behind.
+        if (width === null || Math.abs(width - baseline) < 8) return;
         try {
           const current = await chrome.windows.getCurrent();
-          const panelWindow = isSidePanelWindow(current.width, target.outerWidth, target.innerWidth);
-          const width = panelWindow
-            ? rememberedPanelWidth(current.width)
-            : sidePanelWidthSetter(chrome.sidePanel)
-              ? rememberedPanelWidth(target.outerWidth)
-              : null;
-          if (width === null) return;
-          await chrome.storage.local.set({ [SIDE_PANEL_WIDTH_KEY]: width });
+          const placement = panelPlacement({
+            context: await readContext(),
+            inTab: await inTab(),
+            windowWidth: current.width,
+            outerWidth: target.outerWidth,
+            innerWidth: target.innerWidth,
+          });
+          if (placement !== "docked" && placement !== "panel-window") return;
+          const stored = placement === "panel-window" ? rememberedPanelWidth(current.width) : width;
+          if (stored === null) return;
+          baseline = stored;
+          await chrome.storage.local.set({ [SIDE_PANEL_WIDTH_KEY]: stored });
         } catch {
           // The next open uses the browser's own width when nothing was stored.
         }
@@ -241,6 +433,27 @@ export function installSidePanelWidth(target: Window = window): () => void {
   };
 
   target.addEventListener("resize", save, { signal: ac.signal });
+  // Closing the panel can beat the debounce. Write the pane width during pagehide.
+  target.addEventListener(
+    "pagehide",
+    () => {
+      if (!persist || disposed || (where !== "docked" && where !== "panel-window")) return;
+      const width = rememberedPanelWidth(target.innerWidth);
+      if (width === null || Math.abs(width - baseline) < 8) return;
+      baseline = width;
+      void chrome.storage.local.set({ [SIDE_PANEL_WIDTH_KEY]: width });
+    },
+    { signal: ac.signal },
+  );
+  // Retry once from a click when the pane is still the width the open left behind.
+  target.addEventListener(
+    "pointerdown",
+    () => {
+      if (Math.abs(target.innerWidth - openedAt) > 8) return;
+      void apply();
+    },
+    { capture: true, once: true, signal: ac.signal },
+  );
 
   const opened = chrome.sidePanel?.onOpened;
   const onOpened = () => {
