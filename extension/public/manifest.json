@@ -5,11 +5,7 @@
   "description": "Add one YouTube video to several of your playlists from the sidebar.",
   "minimum_chrome_version": "114",
   "permissions": ["sidePanel", "cookies"],
-  "host_permissions": [
-    "https://yt-quick-add.apps.grok.bot/*",
-    "http://127.0.0.1/*",
-    "http://localhost/*"
-  ],
+  "host_permissions": ["https://yt-quick-add.apps.grok.bot/*"],
   "background": {
     "service_worker": "background.js",
     "type": "module"

@@ -56,6 +56,71 @@ test("keeps local development on http localhost", () => {
     headers: { host: "127.0.0.1:4317", referer: "http://127.0.0.1:4317/" },
   });
   assert.equal(requestOrigin(request), "http://127.0.0.1:4317");
+  assert.equal(callbackUri(requestOrigin(request)), "http://127.0.0.1:4317/api/auth/callback");
+});
+
+test("keeps the local callback when Origin and Referer name the published app", () => {
+  const request = new Request("http://127.0.0.1:4317/api/auth/start", {
+    headers: {
+      host: "127.0.0.1:4317",
+      origin: APP,
+      referer: `${APP}/`,
+    },
+  });
+  assert.equal(requestOrigin(request), "http://127.0.0.1:4317");
+  assert.equal(callbackUri(requestOrigin(request)), "http://127.0.0.1:4317/api/auth/callback");
+});
+
+test("does not let Origin or Referer choose the app origin", () => {
+  const headers = {
+    origin: "https://evil.apps.grok.bot",
+    referer: "https://evil.apps.grok.bot/",
+    host: VERCEL,
+    "x-forwarded-host": VERCEL,
+  };
+  const request = new Request(`https://${VERCEL}/api/auth/start`, { headers });
+  assert.equal(requestOrigin(request), APP);
+  assert.equal(callbackUri(requestOrigin(request)), `${APP}/api/auth/callback`);
+  assert.equal(
+    sameOrigin(new Request(`https://${VERCEL}/api/add`, { method: "POST", headers })),
+    false,
+  );
+  assert.equal(
+    sameOrigin(
+      new Request(`https://${VERCEL}/api/add`, {
+        method: "POST",
+        headers: { ...headers, "sec-fetch-site": "same-origin" },
+      }),
+    ),
+    false,
+  );
+});
+
+test("does not accept a localhost Origin against the published host", () => {
+  const headers = {
+    origin: "http://127.0.0.1:4317",
+    referer: "http://127.0.0.1:4317/",
+    host: VERCEL,
+    "x-forwarded-host": VERCEL,
+  };
+  const request = new Request(`https://${VERCEL}/api/add`, { method: "POST", headers });
+  assert.equal(requestOrigin(request), APP);
+  assert.equal(callbackUri(requestOrigin(request)), `${APP}/api/auth/callback`);
+  assert.equal(sameOrigin(request), false);
+});
+
+test("accepts a localhost post from the local page", () => {
+  const request = new Request("http://127.0.0.1:4317/api/add", {
+    method: "POST",
+    headers: {
+      host: "127.0.0.1:4317",
+      origin: "http://127.0.0.1:4317",
+      referer: `${APP}/`,
+      "sec-fetch-site": "same-origin",
+    },
+  });
+  assert.equal(requestOrigin(request), "http://127.0.0.1:4317");
+  assert.equal(sameOrigin(request), true);
 });
 
 test("accepts the public origin when the proxy host differs", () => {

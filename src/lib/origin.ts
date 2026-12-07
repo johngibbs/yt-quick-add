@@ -28,17 +28,6 @@ function hostsFromHeader(value: string | null): string[] {
     .filter(isSafeHost);
 }
 
-function hostFromUrlHeader(value: string | null): string | null {
-  if (!value) return null;
-  try {
-    const url = new URL(value);
-    if (url.protocol !== "https:" && url.protocol !== "http:") return null;
-    return isSafeHost(url.host) ? url.host : null;
-  } catch {
-    return null;
-  }
-}
-
 function originFor(host: string): string {
   return `${isLocalHost(host) ? "http" : "https"}://${host}`;
 }
@@ -62,17 +51,18 @@ function withoutPlatformHost(origin: string): string {
   return origin;
 }
 
+/**
+ * Origin of this request as the server received it.
+ * Only Host, X-Forwarded-Host, and the request URL count.
+ * Origin and Referer are ignored: sameOrigin compares those headers with this value.
+ */
 export function requestOrigin(request: Request): string {
-  const browserHosts = [
-    hostFromUrlHeader(request.headers.get("origin")),
-    hostFromUrlHeader(request.headers.get("referer")),
-  ].filter((host): host is string => Boolean(host));
   const proxyHosts = [
     ...hostsFromHeader(request.headers.get("x-forwarded-host")),
     ...hostsFromHeader(request.headers.get("host")),
   ];
   const urlHost = hostFromRequestUrl(request);
-  const hosts = urlHost ? [...browserHosts, ...proxyHosts, urlHost] : [...browserHosts, ...proxyHosts];
+  const hosts = urlHost ? [...proxyHosts, urlHost] : proxyHosts;
 
   const appHost = hosts.find(isAppHost);
   if (appHost) return originFor(appHost);
