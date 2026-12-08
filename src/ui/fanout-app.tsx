@@ -16,6 +16,7 @@ import { SAMPLE_PLAYLIST_VIDEOS } from "@/lib/sample-playlists";
 import { indexPlaylistVideos, playlistsForVideo, replacePlaylistVideos, separateExistingPlaylists } from "@/lib/playlist-videos";
 import { safeChannelThumbnailUrl } from "@/lib/channel-thumbnail";
 import { parseVideoId, watchUrl } from "@/lib/video-id";
+import { addButtonState } from "@/lib/add-button";
 import { cn } from "cn";
 
 type Status = "loading" | "sample" | "signed_out" | "connected";
@@ -274,9 +275,11 @@ export function FanoutApp({ client = webClient }: { client?: FanoutClient } = {}
   const loadStoredVideosRef = useRef<() => Promise<void>>(async () => {});
   const videoIdRef = useRef<string | null>(null);
   const videoLookup = useRef(0);
+  const statusRef = useRef(status);
 
   useEffect(() => {
     selectedRef.current = selected;
+    statusRef.current = status;
     videoIdRef.current = video?.id ?? null;
     syncPlaylistVideosRef.current = syncPlaylistVideos;
     loadStoredVideosRef.current = loadStoredVideos;
@@ -627,37 +630,19 @@ export function FanoutApp({ client = webClient }: { client?: FanoutClient } = {}
     return () => controller.abort();
   }, [authGeneration]);
 
+  const urlOverrideRef = useRef(urlOverride);
+  urlOverrideRef.current = urlOverride;
   useEffect(() => {
+    // The website hydrates with an empty boot snapshot, then reads the saved draft.
+    // Keystrokes live in urlOverride, so they do not start another lookup here.
+    if (urlOverrideRef.current !== null) return;
     const lookup = boot.url.trim();
     if (!lookup) return;
-    const lookupId = videoLookup.current + 1;
-    videoLookup.current = lookupId;
-    const controller = new AbortController();
-    void api(`/api/video?url=${encodeURIComponent(lookup)}`, {
-      cache: "no-store",
-      signal: controller.signal,
-    })
-      .then(async (response) => {
-        const payload = await response.json().catch(() => null);
-        if (controller.signal.aborted || lookupId !== videoLookup.current) return;
-        setVideoLoading(false);
-        if (!response.ok) {
-          setVideo(null);
-          setVideoError(payload?.error ?? "Couldn't read that link.");
-          return;
-        }
-        setVideoError(null);
-        setVideo(payload.video);
-        selectKnownPlaylists(payload.video?.id ?? null);
-      })
-      .catch(() => {
-        if (!controller.signal.aborted && lookupId === videoLookup.current) {
-          setVideoLoading(false);
-          setVideoError("Couldn't read that link.");
-        }
-      });
-    return () => controller.abort();
-  }, [boot.url, authGeneration]);
+    if (!linkedUrl.current) linkedUrl.current = lookup;
+    void resolveVideo(lookup);
+    // The draft link is resolved when it arrives. Later edits use paste, Enter, and blur.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [boot.url]);
 
   useEffect(() => {
     function onKey(event: KeyboardEvent) {
@@ -778,21 +763,38 @@ export function FanoutApp({ client = webClient }: { client?: FanoutClient } = {}
     if (!trimmed) {
       setVideo(null);
       setVideoError(null);
+      setVideoLoading(false);
       return;
     }
     setVideoLoading(true);
     setVideoError(null);
-    const response = await api(`/api/video?url=${encodeURIComponent(trimmed)}`, { cache: "no-store" });
-    const payload = await response.json().catch(() => null);
-    if (lookup !== videoLookup.current) return;
-    setVideoLoading(false);
-    if (!response.ok) {
-      setVideo(null);
-      setVideoError(payload?.error ?? "Couldn't read that link.");
-      return;
+    try {
+      const response = await api(`/api/video?url=${encodeURIComponent(trimmed)}`, { cache: "no-store" });
+      const payload = await response.json().catch(() => null);
+      if (lookup !== videoLookup.current) return;
+      const nextVideo = payload?.video;
+      const nextId = nextVideo && typeof nextVideo.id === "string" ? nextVideo.id : null;
+      if (!response.ok || !nextId) {
+        const keepingCurrent = parseVideoId(trimmed) === videoIdRef.current && videoIdRef.current !== null;
+        if (!keepingCurrent) {
+          setVideo(null);
+          setVideoError(payload?.error ?? "Couldn't read that link.");
+        }
+        return;
+      }
+      setVideoError(null);
+      setVideo(nextVideo);
+      selectKnownPlaylists(nextId);
+    } catch {
+      if (lookup !== videoLookup.current) return;
+      const keepingCurrent = parseVideoId(trimmed) === videoIdRef.current && videoIdRef.current !== null;
+      if (!keepingCurrent) {
+        setVideo(null);
+        setVideoError("Couldn't read that link.");
+      }
+    } finally {
+      if (lookup === videoLookup.current) setVideoLoading(false);
     }
-    setVideo(payload.video);
-    selectKnownPlaylists(payload.video?.id ?? null);
   }
 
   const titleQuery = useMemo(() => compileTitleQuery(query), [query]);
@@ -858,69 +860,73 @@ export function FanoutApp({ client = webClient }: { client?: FanoutClient } = {}
     const { pending, already } = separateExistingPlaylists(playlistIds, memberIds);
     const known = new Set(already);
     let remote: Result[] = [];
-    if (pending.length > 0) {
-      const response = await api("/api/add", {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({ url: video.id, playlistIds: pending }),
+    try {
+      if (pending.length > 0) {
+        const response = await api("/api/add", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ url: video.id, playlistIds: pending }),
+        });
+        const payload = await response.json().catch(() => null);
+        if (!response.ok) {
+          setActionError(payload?.error ?? "Couldn't add that video.");
+          if (response.status === 401) {
+            setStatus("signed_out");
+            setPlaylists([]);
+            setSetupOverride(true);
+          }
+          return;
+        }
+        remote = Array.isArray(payload.results) ? payload.results : [];
+      }
+      const remoteById = new Map(remote.map((result) => [result.playlistId, result]));
+      const nextResults: Result[] = playlistIds.map((playlistId) => {
+        if (known.has(playlistId)) {
+          return { playlistId, status: "already", message: "Already in this playlist" };
+        }
+        return (
+          remoteById.get(playlistId) ?? {
+            playlistId,
+            status: "failed",
+            message: "Couldn't add that video.",
+          }
+        );
       });
-      const payload = await response.json().catch(() => null);
-      if (!response.ok) {
-        setAdding(false);
-        setActionError(payload?.error ?? "Couldn't add that video.");
-        if (response.status === 401) {
-          setStatus("signed_out");
-          setPlaylists([]);
-          setSetupOverride(true);
+      setResults(nextResults);
+      const succeeded = nextResults.filter((result) => result.status === "added").map((result) => result.playlistId);
+      const present = nextResults
+        .filter((result) => result.status === "added" || result.status === "already")
+        .map((result) => result.playlistId);
+      if (present.length > 0) {
+        for (const playlistId of present) {
+          if (!contentsRef.current.has(playlistId)) continue;
+          const existing = contentsRef.current.get(playlistId) ?? [];
+          if (existing.includes(video.id)) continue;
+          await storePlaylistVideos(playlistId, [...existing, video.id]);
         }
-        return;
+        if (succeeded.length > 0) {
+          const nextList = recordPlaylistAdditions(playlistsRef.current, succeeded);
+          playlistsRef.current = nextList;
+          setPlaylists(nextList);
+          const cached = await readPlaylistCache();
+          if (cached) {
+            const savedAt = Date.now();
+            await writePlaylistCache({ ...cached, playlists: nextList, savedAt });
+            setSavedAt(savedAt);
+          }
+        }
+        setMemberIds((current) => {
+          const next = new Set(current);
+          for (const id of present) next.add(id);
+          return next;
+        });
       }
-      remote = Array.isArray(payload.results) ? payload.results : [];
+      if (succeeded.length > 0) remember(succeeded);
+    } catch {
+      setActionError("Couldn't add that video.");
+    } finally {
+      setAdding(false);
     }
-    setAdding(false);
-    const remoteById = new Map(remote.map((result) => [result.playlistId, result]));
-    const nextResults: Result[] = playlistIds.map((playlistId) => {
-      if (known.has(playlistId)) {
-        return { playlistId, status: "already", message: "Already in this playlist" };
-      }
-      return (
-        remoteById.get(playlistId) ?? {
-          playlistId,
-          status: "failed",
-          message: "Couldn't add that video.",
-        }
-      );
-    });
-    setResults(nextResults);
-    const succeeded = nextResults.filter((result) => result.status === "added").map((result) => result.playlistId);
-    const present = nextResults
-      .filter((result) => result.status === "added" || result.status === "already")
-      .map((result) => result.playlistId);
-    if (present.length > 0) {
-      for (const playlistId of present) {
-        if (!contentsRef.current.has(playlistId)) continue;
-        const existing = contentsRef.current.get(playlistId) ?? [];
-        if (existing.includes(video.id)) continue;
-        await storePlaylistVideos(playlistId, [...existing, video.id]);
-      }
-      if (succeeded.length > 0) {
-        const nextList = recordPlaylistAdditions(playlistsRef.current, succeeded);
-        playlistsRef.current = nextList;
-        setPlaylists(nextList);
-        const cached = await readPlaylistCache();
-        if (cached) {
-          const savedAt = Date.now();
-          await writePlaylistCache({ ...cached, playlists: nextList, savedAt });
-          setSavedAt(savedAt);
-        }
-      }
-      setMemberIds((current) => {
-        const next = new Set(current);
-        for (const id of present) next.add(id);
-        return next;
-      });
-    }
-    if (succeeded.length > 0) remember(succeeded);
   }
 
   async function signOut() {
@@ -962,24 +968,38 @@ export function FanoutApp({ client = webClient }: { client?: FanoutClient } = {}
 
   async function refreshAllVideos() {
     const previous = playlistsRef.current;
+    const previousStatus = statusRef.current;
     playlistsRef.current = [];
     setPlaylists([]);
     setListError(null);
     setRowError(null);
     setStatus("loading");
     const signal = startSyncSignal();
-    const loaded = await loadPlaylists({ reveal: false });
-    if (signal.aborted) return;
-    if (loaded !== "ok") {
-      if (loaded === "error") {
-        playlistsRef.current = previous;
-        showPlaylists("connected");
+    try {
+      const loaded = await loadPlaylists({ reveal: false });
+      if (signal.aborted) return;
+      if (loaded !== "ok") {
+        if (loaded === "error") {
+          playlistsRef.current = previous;
+          showPlaylists(previousStatus === "loading" ? "connected" : previousStatus);
+        }
+        return;
       }
-      return;
+      await syncPlaylistVideos(playlistsRef.current, signal, true);
+      if (signal.aborted || sessionEnded.current) return;
+      showPlaylists("connected");
+    } catch {
+      if (signal.aborted) return;
+      playlistsRef.current = previous;
+      showPlaylists(previousStatus === "loading" ? "connected" : previousStatus);
+      setListError("Couldn't load playlists.");
+    } finally {
+      if (signal.aborted && statusRef.current === "loading") {
+        playlistsRef.current = previous;
+        setPlaylists(previous);
+        setStatus(previousStatus === "loading" ? "connected" : previousStatus);
+      }
     }
-    await syncPlaylistVideos(playlistsRef.current, signal, true);
-    if (signal.aborted || sessionEnded.current) return;
-    showPlaylists("connected");
   }
 
   async function persistPlaylists(next: Playlist[]) {
@@ -1164,7 +1184,17 @@ export function FanoutApp({ client = webClient }: { client?: FanoutClient } = {}
   const tooMany = selected.size > MAX_PLAYLISTS;
   const keptSelection = new Set(keptPlaylistSelection(memberIds, dismissedMembers.current));
   const canClearSelection = [...selected].some((id) => !keptSelection.has(id));
-  const canAdd = Boolean(video) && selected.size > 0 && !tooMany && !adding && status !== "loading";
+  const addButton = addButtonState({
+    hasVideo: Boolean(video),
+    selectedCount: selected.size,
+    tooMany,
+    adding,
+    playlistsLoading: status === "loading",
+    videoLoading,
+    videoError,
+    sample: status === "sample",
+    maxPlaylists: MAX_PLAYLISTS,
+  });
 
   return (
     <div className="mx-auto flex min-h-dvh w-full max-w-6xl flex-col lg:h-dvh lg:flex-row lg:overflow-hidden">
@@ -1267,7 +1297,9 @@ export function FanoutApp({ client = webClient }: { client?: FanoutClient } = {}
                   }
                 }}
                 onBlur={() => {
-                  if (url.trim()) void resolveVideo(url);
+                  if (!url.trim() || videoLoading) return;
+                  if (parseVideoId(url.trim()) === videoIdRef.current) return;
+                  void resolveVideo(url);
                 }}
               />
               {url ? (
@@ -1300,13 +1332,10 @@ export function FanoutApp({ client = webClient }: { client?: FanoutClient } = {}
         </div>
         <div className="hidden border-t px-6 py-4 lg:block">
           <AddControls
-            canAdd={canAdd}
-            adding={adding}
-            count={selected.size}
-            tooMany={tooMany}
-            sample={status === "sample"}
+            state={addButton}
             error={actionError}
             onAdd={() => void addToPlaylists()}
+            onReload={reloadPanel}
           />
         </div>
       </aside>
@@ -1415,6 +1444,15 @@ export function FanoutApp({ client = webClient }: { client?: FanoutClient } = {}
                   : `${visible.length} shown · ${selected.size} selected`}
             </p>
             <div className="flex gap-2">
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                className="h-9"
+                onClick={reloadPanel}
+              >
+                Reload
+              </Button>
               <Button
                 type="button"
                 variant="ghost"
@@ -1688,13 +1726,10 @@ export function FanoutApp({ client = webClient }: { client?: FanoutClient } = {}
 
         <div className="sticky bottom-0 z-10 border-t bg-background/95 px-4 py-3 backdrop-blur pb-[max(0.75rem,env(safe-area-inset-bottom))] lg:hidden">
           <AddControls
-            canAdd={canAdd}
-            adding={adding}
-            count={selected.size}
-            tooMany={tooMany}
-            sample={status === "sample"}
+            state={addButton}
             error={actionError}
             onAdd={() => void addToPlaylists()}
+            onReload={reloadPanel}
           />
         </div>
       </section>
@@ -1901,41 +1936,33 @@ function VideoCard({ video }: { video: Video }) {
   );
 }
 
+function reloadPanel() {
+  window.location.reload();
+}
+
 function AddControls({
-  canAdd,
-  adding,
-  count,
-  tooMany,
-  sample,
+  state,
   error,
   onAdd,
+  onReload,
 }: {
-  canAdd: boolean;
-  adding: boolean;
-  count: number;
-  tooMany: boolean;
-  sample: boolean;
+  state: ReturnType<typeof addButtonState>;
   error: string | null;
   onAdd: () => void;
+  onReload: () => void;
 }) {
-  const label = adding
-    ? "Adding…"
-    : sample
-      ? count > 0
-        ? `Try with ${count} sample ${count === 1 ? "playlist" : "playlists"}`
-        : "Select playlists to try"
-      : count > 0
-        ? `Add to ${count} ${count === 1 ? "playlist" : "playlists"}`
-        : "Select playlists";
   return (
     <div className="space-y-2">
-      {tooMany ? (
-        <p className="text-sm text-destructive">Select {MAX_PLAYLISTS} or fewer, then run it again for the rest.</p>
-      ) : null}
+      {state.hint ? <p className="text-sm text-destructive">{state.hint}</p> : null}
       {error ? <p className="text-sm text-destructive">{error}</p> : null}
-      <Button type="button" className="h-12 w-full text-base" disabled={!canAdd} onClick={onAdd}>
-        {label}
+      <Button type="button" className="h-12 w-full text-base" disabled={state.disabled} onClick={onAdd}>
+        {state.label}
       </Button>
+      {state.offerReload ? (
+        <button type="button" className="w-full text-sm text-muted-foreground underline-offset-2 hover:underline" onClick={onReload}>
+          Reload
+        </button>
+      ) : null}
     </div>
   );
 }
