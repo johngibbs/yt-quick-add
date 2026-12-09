@@ -1227,6 +1227,7 @@ export function FanoutApp({ client = webClient }: { client?: FanoutClient } = {}
                 name={channelTitle || "YouTube"}
                 thumbnail={channelThumbnail}
                 onSignOut={() => void signOut()}
+                onReload={reloadPanel}
               />
             ) : null}
           </div>
@@ -1331,12 +1332,7 @@ export function FanoutApp({ client = webClient }: { client?: FanoutClient } = {}
 
         </div>
         <div className="hidden border-t px-6 py-4 lg:block">
-          <AddControls
-            state={addButton}
-            error={actionError}
-            onAdd={() => void addToPlaylists()}
-            onReload={reloadPanel}
-          />
+          <AddControls state={addButton} error={actionError} onAdd={() => void addToPlaylists()} />
         </div>
       </aside>
 
@@ -1444,15 +1440,6 @@ export function FanoutApp({ client = webClient }: { client?: FanoutClient } = {}
                   : `${visible.length} shown · ${selected.size} selected`}
             </p>
             <div className="flex gap-2">
-              <Button
-                type="button"
-                variant="ghost"
-                size="sm"
-                className="h-9"
-                onClick={reloadPanel}
-              >
-                Reload
-              </Button>
               <Button
                 type="button"
                 variant="ghost"
@@ -1725,12 +1712,7 @@ export function FanoutApp({ client = webClient }: { client?: FanoutClient } = {}
         </div>
 
         <div className="sticky bottom-0 z-10 border-t bg-background/95 px-4 py-3 backdrop-blur pb-[max(0.75rem,env(safe-area-inset-bottom))] lg:hidden">
-          <AddControls
-            state={addButton}
-            error={actionError}
-            onAdd={() => void addToPlaylists()}
-            onReload={reloadPanel}
-          />
+          <AddControls state={addButton} error={actionError} onAdd={() => void addToPlaylists()} />
         </div>
       </section>
       {mergePlanRequest ? (
@@ -1753,10 +1735,12 @@ function AccountMenu({
   name,
   thumbnail,
   onSignOut,
+  onReload,
 }: {
   name: string;
   thumbnail: string | null;
   onSignOut: () => void;
+  onReload: () => void;
 }) {
   return (
     <Menu.Root>
@@ -1768,13 +1752,18 @@ function AccountMenu({
       </Menu.Trigger>
       <Menu.Portal>
         <Menu.Positioner side="bottom" align="end" sideOffset={6} className="z-50">
-          <Menu.Popup className="w-56 max-w-[calc(100vw-2rem)] rounded-lg border bg-popover p-1 text-sm text-popover-foreground shadow-md outline-none">
-            <p className="truncate px-2 py-2 font-medium">{name}</p>
+          <Menu.Popup className="w-max max-w-[min(20rem,calc(100vw-2rem))] rounded-lg border bg-popover p-1 text-sm text-popover-foreground shadow-md outline-none">
             <Menu.Item
-              className="cursor-default rounded-md border-t px-2 py-2 outline-none data-highlighted:bg-muted"
+              className="cursor-default rounded-md px-2 py-2 outline-none data-highlighted:bg-muted"
               onClick={onSignOut}
             >
-              Sign out
+              <span className="block truncate">{name} (sign out)</span>
+            </Menu.Item>
+            <Menu.Item
+              className="cursor-default rounded-md px-2 py-2 outline-none data-highlighted:bg-muted"
+              onClick={onReload}
+            >
+              Reload sidebar
             </Menu.Item>
           </Menu.Popup>
         </Menu.Positioner>
@@ -1944,12 +1933,10 @@ function AddControls({
   state,
   error,
   onAdd,
-  onReload,
 }: {
   state: ReturnType<typeof addButtonState>;
   error: string | null;
   onAdd: () => void;
-  onReload: () => void;
 }) {
   return (
     <div className="space-y-2">
@@ -1958,11 +1945,6 @@ function AddControls({
       <Button type="button" className="h-12 w-full text-base" disabled={state.disabled} onClick={onAdd}>
         {state.label}
       </Button>
-      {state.offerReload ? (
-        <button type="button" className="w-full text-sm text-muted-foreground underline-offset-2 hover:underline" onClick={onReload}>
-          Reload
-        </button>
-      ) : null}
     </div>
   );
 }

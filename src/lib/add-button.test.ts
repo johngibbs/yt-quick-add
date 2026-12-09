@@ -44,18 +44,10 @@ test("an add that is still running stays on Adding", () => {
   const state = addButtonState({ ...ready, adding: true });
   assert.equal(state.disabled, true);
   assert.equal(state.label, "Adding…");
-  assert.equal(state.offerReload, true);
 });
 
-test("choosing playlists before a video is resolved offers a reload", () => {
-  const state = addButtonState({ ...ready, hasVideo: false, videoError: null });
-  assert.equal(state.disabled, true);
-  assert.equal(state.hint, "The video link still needs to be read.");
-  assert.equal(state.offerReload, true);
-});
-
-test("an empty selection does not offer a reload", () => {
+test("an empty selection asks for playlists", () => {
   const state = addButtonState({ ...ready, selectedCount: 0 });
+  assert.equal(state.disabled, true);
   assert.equal(state.label, "Select playlists");
-  assert.equal(state.offerReload, false);
 });

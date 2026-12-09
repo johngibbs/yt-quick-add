@@ -2,8 +2,6 @@ export type AddButtonState = {
   disabled: boolean;
   label: string;
   hint: string | null;
-  /** A reload recovers a lookup or an add that never finished. */
-  offerReload: boolean;
 };
 
 /**
@@ -47,8 +45,6 @@ export function addButtonState(input: {
     !input.hasVideo ||
     count === 0 ||
     input.tooMany;
-  const offerReload =
-    input.adding || input.videoLoading || input.playlistsLoading || (count > 0 && !input.hasVideo);
 
-  return { disabled, label, hint, offerReload };
+  return { disabled, label, hint };
 }
