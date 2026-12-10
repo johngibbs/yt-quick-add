@@ -15,6 +15,26 @@ Open the app at `http://127.0.0.1:4317`.
 
 Until a Google OAuth client is configured, the app loads sample playlists and the add button only rehearses the flow. It does not change a YouTube account in that mode.
 
+## Load it in Edge
+
+The side panel is an unpacked extension. It uses the same screen as the website. Build it from the repo root:
+
+```bash
+npm install
+npm run extension:build
+```
+
+1. Open `edge://extensions`.
+2. Turn on **Developer mode**.
+3. Choose **Load unpacked** and select the `extension/dist` folder. That folder contains `manifest.json` after the build.
+4. Pin **YT Playlist Quick Add** if Edge hid the toolbar button. Click the button to open the side panel.
+
+Chrome uses the same build. Open `chrome://extensions`, turn on Developer mode, and load `extension/dist`.
+
+After you change the extension, run `npm run extension:build` again, then choose **Reload** on its card in `edge://extensions`. Close the side panel and open it again so the browser runs the new build.
+
+**Connect YouTube** in the panel opens a normal browser tab for Google sign-in. When Edge asks for the clipboard permission, allow it. Paste stays blocked if that prompt is dismissed. Sign-in and the clipboard permission are described in [extension/README.md](extension/README.md).
+
 ## Connect your YouTube account
 
 Playlist edits use the YouTube Data API on behalf of the Google account you sign in with.
@@ -37,4 +57,5 @@ Each playlist insert spends YouTube quota (about 50 units). The app sends at mos
 npm test
 npm run lint
 npm run build
+npm run extension:build
 ```
