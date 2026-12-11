@@ -23,7 +23,7 @@ export const metadata: Metadata = {
   applicationName: "YT Playlist Quick Add",
   manifest: "/manifest.webmanifest",
   appleWebApp: { capable: true, title: "YT Playlist Quick Add", statusBarStyle: "default" },
-  icons: { icon: "/icon.svg" },
+  icons: { icon: "/icon.png" },
 };
 
 export const viewport: Viewport = {
