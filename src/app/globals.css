@@ -133,7 +133,7 @@
 }
 
 .font-display {
-  font-family: var(--font-fanout-display), Georgia, "Times New Roman", serif;
+  font-family: var(--font-quickadd-display), Georgia, "Times New Roman", serif;
 }
 
 /* The filter chips scroll sideways in a narrow pane. A native bar otherwise

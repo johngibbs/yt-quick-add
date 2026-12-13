@@ -2,7 +2,7 @@ import { SESSION_COOKIE, SESSION_HEADER } from "@/lib/extension-auth";
 import { selectSessionCookie, shouldRefreshForCookieChange, type SessionCookieView } from "@/lib/extension-session-cookie";
 import { readSidePanelClipboard } from "@/lib/read-clipboard";
 import { APP_ORIGIN } from "./config";
-import type { FanoutClient } from "@/ui/client";
+import type { QuickAddClient } from "@/ui/client";
 
 const SESSION_MAX_AGE_SECONDS = 60 * 60 * 24 * 30;
 
@@ -154,9 +154,8 @@ async function extensionFetch(path: string, init?: RequestInit): Promise<Respons
     ...init,
     headers,
     // A panel GET has no Origin and Sec-Fetch-Site: none. This app already
-    // treats that as a cookie session. Omit dropped fanout_session, so the
-    // panel stayed signed out. Include sends the first-party cookie. The
-    // bearer still covers playlist changes: those POSTs carry an extension Origin.
+    // treats that as a cookie session. Include sends the first-party cookie.
+    // The bearer still covers playlist changes: those POSTs carry an extension Origin.
     credentials: "include",
   });
   const next = response.headers.get(SESSION_HEADER);
@@ -174,7 +173,7 @@ async function extensionFetch(path: string, init?: RequestInit): Promise<Respons
   return response;
 }
 
-export const extensionClient: FanoutClient = {
+export const extensionClient: QuickAddClient = {
   origin: APP_ORIGIN,
   fetch: extensionFetch,
   readClipboard: readSidePanelClipboard,

@@ -1,10 +1,10 @@
 import { sameOrigin } from "./origin";
 
 /** HttpOnly session cookie. The extension reads it with the cookies permission; page script cannot. */
-export const SESSION_COOKIE = "fanout_session";
+export const SESSION_COOKIE = "quickadd_session";
 
 /** Returned only to a caller that already presented the sealed session, when that seal changed. */
-export const SESSION_HEADER = "X-Fanout-Session";
+export const SESSION_HEADER = "X-Quickadd-Session";
 
 const BEARER = /^Bearer\s+([A-Za-z0-9_-]{16,8192})$/;
 

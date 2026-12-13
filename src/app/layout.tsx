@@ -13,7 +13,7 @@ const geistMono = Geist_Mono({
 });
 
 const display = Fraunces({
-  variable: "--font-fanout-display",
+  variable: "--font-quickadd-display",
   subsets: ["latin"],
 });
 
@@ -36,7 +36,7 @@ export const viewport: Viewport = {
   ],
 };
 
-const themeScript = `try{var t=localStorage.getItem("fanout-theme");var d=t==="dark"||(t!=="light"&&matchMedia("(prefers-color-scheme: dark)").matches);document.documentElement.classList.toggle("dark",d)}catch(e){}`;
+const themeScript = `try{var t=localStorage.getItem("quickadd-theme");var d=t==="dark"||(t!=="light"&&matchMedia("(prefers-color-scheme: dark)").matches);document.documentElement.classList.toggle("dark",d)}catch(e){}`;
 
 export default function RootLayout({ children }: LayoutProps<"/">) {
   return (

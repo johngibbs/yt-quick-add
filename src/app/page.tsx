@@ -1,5 +1,5 @@
-import { FanoutApp } from "@/ui/fanout-app";
+import { QuickAddApp } from "@/ui/quick-add-app";
 
 export default function Home() {
-  return <FanoutApp />;
+  return <QuickAddApp />;
 }

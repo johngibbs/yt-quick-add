@@ -1,4 +1,4 @@
-export type FanoutClient = {
+export type QuickAddClient = {
   /** Empty uses this page's origin. The extension passes the backend origin. */
   origin: string;
   /** When set, Connect YouTube is a normal link. The extension opens a tab instead. */
@@ -15,7 +15,7 @@ export type FanoutClient = {
   onSignedOut?(): void | Promise<void>;
 };
 
-export const webClient: FanoutClient = {
+export const webClient: QuickAddClient = {
   origin: "",
   connectHref: "/api/auth/start",
   fetch(path, init) {

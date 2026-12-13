@@ -1,9 +1,9 @@
 import { cookies } from "next/headers";
 import { fetchChannel, googleClientSecret, googleConfigured, refreshAccessToken, YoutubeError } from "./google";
-import { bearerToken, SESSION_COOKIE, sessionSource } from "./extension-auth";
+import { bearerToken, SESSION_COOKIE, SESSION_HEADER, sessionSource } from "./extension-auth";
 import { safeEqual, seal, unseal } from "./seal";
 
-const OAUTH_COOKIE = "fanout_oauth";
+const OAUTH_COOKIE = "quickadd_oauth";
 const SESSION_MAX_AGE = 60 * 60 * 24 * 30;
 const OAUTH_MAX_AGE = 60 * 10;
 
@@ -32,6 +32,13 @@ type OpenedSession = {
   seal: string;
   changed: boolean;
 };
+
+const refreshInFlight = new Map<string, Promise<OpenedSession | null>>();
+
+/** True only when Google says this refresh token will not work again. */
+export function refreshDropsSession(error: unknown): boolean {
+  return error instanceof YoutubeError && error.reason === "invalid_grant";
+}
 
 function cookieOptions(maxAge: number) {
   return {
@@ -101,6 +108,17 @@ async function openSeal(raw: string): Promise<OpenedSession | null> {
     return { session, seal: raw, changed: false };
   }
 
+  const token = session.refreshToken;
+  const current = refreshInFlight.get(token);
+  if (current) return current;
+  const pending = refreshExpired(session).finally(() => {
+    if (refreshInFlight.get(token) === pending) refreshInFlight.delete(token);
+  });
+  refreshInFlight.set(token, pending);
+  return pending;
+}
+
+async function refreshExpired(session: Session): Promise<OpenedSession | null> {
   try {
     const refreshed = await refreshAccessToken(session.refreshToken);
     session.accessToken = refreshed.accessToken;
@@ -110,9 +128,8 @@ async function openSeal(raw: string): Promise<OpenedSession | null> {
     if (!sealed) return null;
     return { session, seal: sealed, changed: true };
   } catch (error) {
-    if (error instanceof YoutubeError && (error.status === 400 || error.status === 401)) {
-      await clearSession();
-    }
+    // A timeout, a 500, or a 400 that is not invalid_grant leaves the cookie in place.
+    if (refreshDropsSession(error)) await clearSession();
     return null;
   }
 }
@@ -141,7 +158,7 @@ export async function readRequestSession(request: Request): Promise<RequestSessi
 export function withSessionSeal(response: Response, sealValue: string | null): Response {
   if (!sealValue) return response;
   const headers = new Headers(response.headers);
-  headers.set("X-Fanout-Session", sealValue);
+  headers.set(SESSION_HEADER, sealValue);
   return new Response(response.body, { status: response.status, headers });
 }
 
