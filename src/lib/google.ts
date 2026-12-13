@@ -121,6 +121,18 @@ async function readJson(response: Response): Promise<unknown> {
   }
 }
 
+function oauthErrorCode(payload: unknown): string | null {
+  if (!payload || typeof payload !== "object") return null;
+  const code = (payload as { error?: unknown }).error;
+  if (typeof code !== "string" || !/^[a-z0-9_]{1,64}$/.test(code)) return null;
+  return code;
+}
+
+/** Reason stored on a failed token response. Only `invalid_grant` means the refresh token is dead. */
+export function tokenFailureReason(status: number, payload: unknown): string {
+  return oauthErrorCode(payload) ?? (status === 401 ? "invalidCredentials" : "request_failed");
+}
+
 async function tokenRequest(body: URLSearchParams): Promise<TokenBundle> {
   const response = await fetch(TOKEN_URL, {
     method: "POST",
@@ -131,7 +143,7 @@ async function tokenRequest(body: URLSearchParams): Promise<TokenBundle> {
   });
   const payload = await readJson(response);
   if (!response.ok || !payload || typeof payload !== "object") {
-    throw new YoutubeError(response.status, response.status === 401 ? "invalidCredentials" : "request_failed");
+    throw new YoutubeError(response.status, tokenFailureReason(response.status, payload));
   }
   const record = payload as { access_token?: unknown; refresh_token?: unknown; expires_in?: unknown };
   if (typeof record.access_token !== "string") {

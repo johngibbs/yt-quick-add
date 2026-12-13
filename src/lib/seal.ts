@@ -25,7 +25,7 @@ function base64UrlToBytes(value: string): Uint8Array | null {
 async function aesKey(secret: string): Promise<CryptoKey> {
   const digest = await crypto.subtle.digest(
     "SHA-256",
-    textEncoder.encode(`fanout.session.v1:${secret}`),
+    textEncoder.encode(`quickadd.session.v1:${secret}`),
   );
   return crypto.subtle.importKey("raw", digest, "AES-GCM", false, ["encrypt", "decrypt"]);
 }

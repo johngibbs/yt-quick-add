@@ -7,7 +7,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button, buttonVariants } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
-import { webClient, type FanoutClient } from "@/ui/client";
+import { webClient, type QuickAddClient } from "@/ui/client";
 import { compileTitleQuery, filterPlaylists, notePlaylistCountChanges, pinSelected, playlistCountChanged, playlistUrl, sortPlaylists, acceptPlaylistCount, duplicateGroups, keptPlaylistSelection, parseRecentUses, planMerge, recordCopiedVideos, recordPlaylistAdditions, rememberRecentUses, removePlaylists, videosToCopy, type DuplicateGroup, type MergePlan, type Playlist, type PlaylistFilter, type PlaylistSort, type Privacy, type PrivacyFilter, type RecentUse } from "@/lib/playlists";
 import { clearPlaylistCache, readPlaylistCache, writePlaylistCache, type PlaylistCache } from "@/lib/playlist-cache";
 import { collectPlaylistVideoIds, isRateLimit, PlaylistVideoError } from "@/lib/collect-playlist-videos";
@@ -51,10 +51,10 @@ const PRIVACY_FILTERS: { id: PrivacyFilter; label: string }[] = [
   { id: "private", label: "Private" },
 ];
 
-const RECENT_KEY = "fanout-recent";
-const SORT_KEY = "fanout-sort";
-const DRAFT_URL_KEY = "fanout-draft-url";
-const DRAFT_SELECTION_KEY = "fanout-draft-selection";
+const RECENT_KEY = "quickadd-recent";
+const SORT_KEY = "quickadd-sort";
+const DRAFT_URL_KEY = "quickadd-draft-url";
+const DRAFT_SELECTION_KEY = "quickadd-draft-selection";
 const MAX_PLAYLISTS = 20;
 const COPY_BATCH = 4;
 const VIDEO_SYNC_PAUSE_KEY = "yt-video-sync-pause-until";
@@ -209,7 +209,7 @@ function mergeSummary(
   return parts.join(" ");
 }
 
-export function FanoutApp({ client = webClient }: { client?: FanoutClient } = {}) {
+export function QuickAddApp({ client = webClient }: { client?: QuickAddClient } = {}) {
   clientOrigin = client.origin;
   const clientRef = useRef(client);
   clientRef.current = client;
@@ -947,7 +947,7 @@ export function FanoutApp({ client = webClient }: { client?: FanoutClient } = {}
     const next = !dark;
     setThemeOverride(next);
     document.documentElement.classList.toggle("dark", next);
-    localStorage.setItem("fanout-theme", next ? "dark" : "light");
+    localStorage.setItem("quickadd-theme", next ? "dark" : "light");
   }
 
   async function copyRedirect() {
