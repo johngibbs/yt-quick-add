@@ -173,10 +173,33 @@ async function extensionFetch(path: string, init?: RequestInit): Promise<Respons
   return response;
 }
 
+async function readCurrentTabUrl(): Promise<string | null> {
+  const api = tabsBrowser();
+  if (!api?.tabs?.query) return null;
+  // The side panel belongs to the browser window. lastFocusedWindow is the
+  // tab the user is looking at if focus moved after the panel opened.
+  const queries: chrome.tabs.QueryInfo[] = [
+    { active: true, lastFocusedWindow: true },
+    { active: true, currentWindow: true },
+  ];
+  for (const query of queries) {
+    try {
+      const tabs = await api.tabs.query(query);
+      const tab = tabs.find((item) => item.url || item.pendingUrl);
+      const url = tab?.url || tab?.pendingUrl || "";
+      if (url) return url;
+    } catch {
+      // Try the other window filter.
+    }
+  }
+  return null;
+}
+
 export const extensionClient: QuickAddClient = {
   origin: APP_ORIGIN,
   fetch: extensionFetch,
   readClipboard: readSidePanelClipboard,
+  readCurrentTabUrl,
   connect() {
     const url = `${APP_ORIGIN}/api/auth/start`;
     const api = tabsBrowser();

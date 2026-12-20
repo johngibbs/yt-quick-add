@@ -9,6 +9,11 @@ export type QuickAddClient = {
    * clipboard, which can be briefly blocked until the page is reloaded.
    */
   readClipboard?: () => Promise<string>;
+  /**
+   * Current browser tab URL. The extension can read it. The website leaves this
+   * unset and keeps Paste as the way to fill Video link.
+   */
+  readCurrentTabUrl?: () => Promise<string | null>;
   connect(): void;
   /** Fires when sign-in or sign-out happens outside this page. */
   subscribeAuth?(listener: () => void): () => void;
