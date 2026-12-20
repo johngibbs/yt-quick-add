@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
-import { AppWindow, Check, ChevronDown, CircleHelp, ClipboardPaste, ExternalLink, Moon, RefreshCw, Search, Sun, User, X } from "lucide-react";
+import { Check, ChevronDown, CircleHelp, ClipboardPaste, ExternalLink, Moon, RefreshCw, Search, Sun, User, X } from "lucide-react";
 import { Menu } from "@base-ui/react/menu";
 import { Badge } from "@/components/ui/badge";
 import { Button, buttonVariants } from "@/components/ui/button";
@@ -16,7 +16,7 @@ import { SAMPLE_PLAYLIST_VIDEOS } from "@/lib/sample-playlists";
 import { indexPlaylistVideos, playlistsForVideo, replacePlaylistVideos, separateExistingPlaylists } from "@/lib/playlist-videos";
 import { safeChannelThumbnailUrl } from "@/lib/channel-thumbnail";
 import { parseVideoId, watchUrl } from "@/lib/video-id";
-import { TAB_URL_UNREADABLE, tabVideoLink } from "@/lib/tab-video-link";
+import { TAB_URL_UNREADABLE, currentTabUrl } from "@/lib/tab-video-link";
 import { addButtonState } from "@/lib/add-button";
 import { cn } from "cn";
 
@@ -766,7 +766,7 @@ export function QuickAddApp({ client = webClient }: { client?: QuickAddClient } 
       setVideoError(TAB_URL_UNREADABLE);
       return;
     }
-    const next = tabVideoLink(tabUrl);
+    const next = currentTabUrl(tabUrl);
     if (!next.ok) {
       setVideoError(next.reason);
       return;
@@ -1335,27 +1335,52 @@ export function QuickAddApp({ client = webClient }: { client?: QuickAddClient } 
                 </button>
               ) : null}
             </div>
-            <Button
-              type="button"
-              variant="outline"
-              className="h-12 shrink-0 px-3"
-              onClick={() => void pasteVideoLink()}
-            >
-              <ClipboardPaste />
-              Paste
-            </Button>
             {client.readCurrentTabUrl ? (
+              <div className="flex shrink-0">
+                <Button
+                  type="button"
+                  variant="outline"
+                  className="h-12 rounded-r-none px-3"
+                  onClick={() => void pasteVideoLink()}
+                >
+                  <ClipboardPaste />
+                  Paste
+                </Button>
+                <Menu.Root>
+                  <Menu.Trigger
+                    className={cn(
+                      buttonVariants({ variant: "outline" }),
+                      "h-12 rounded-l-none border-l-0 px-2",
+                    )}
+                    aria-label="More paste options"
+                  >
+                    <ChevronDown />
+                  </Menu.Trigger>
+                  <Menu.Portal>
+                    <Menu.Positioner side="bottom" align="end" sideOffset={6} className="z-50">
+                      <Menu.Popup className="min-w-44 rounded-lg border bg-popover p-1 text-sm text-popover-foreground shadow-md outline-none">
+                        <Menu.Item
+                          className="cursor-default rounded-md px-2 py-2 outline-none data-highlighted:bg-muted"
+                          onClick={() => void fillFromCurrentTab()}
+                        >
+                          Current tab URL
+                        </Menu.Item>
+                      </Menu.Popup>
+                    </Menu.Positioner>
+                  </Menu.Portal>
+                </Menu.Root>
+              </div>
+            ) : (
               <Button
                 type="button"
                 variant="outline"
-                className="h-12 shrink-0 px-2.5"
-                aria-label="Use this tab's video"
-                onClick={() => void fillFromCurrentTab()}
+                className="h-12 shrink-0 px-3"
+                onClick={() => void pasteVideoLink()}
               >
-                <AppWindow />
-                Tab
+                <ClipboardPaste />
+                Paste
               </Button>
-            ) : null}
+            )}
           </div>
           {videoLoading ? <p className="text-sm text-muted-foreground">Looking up that video…</p> : null}
           {videoError ? <p className="text-sm text-destructive">{videoError}</p> : null}

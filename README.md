@@ -33,7 +33,7 @@ Chrome uses the same build. Open `chrome://extensions`, turn on Developer mode, 
 
 After you change the extension, run `npm run extension:build` again, then choose **Reload** on its card in `edge://extensions`. Close the side panel and open it again so the browser runs the new build.
 
-**Connect YouTube** in the panel opens a normal browser tab for Google sign-in. When Edge asks for the clipboard permission, allow it. Paste stays blocked if that prompt is dismissed. After this change Edge also asks for the tabs permission, so **Tab** can read the current tab’s address. Sign-in, the clipboard, and the current-tab button are described in [extension/README.md](extension/README.md).
+**Connect YouTube** in the panel opens a normal browser tab for Google sign-in. When Edge asks for the clipboard permission, allow it. Paste stays blocked if that prompt is dismissed. After this change Edge also asks for the tabs permission, so **Current tab URL** can read the current tab’s address. Sign-in, the clipboard, and the split Paste control are described in [extension/README.md](extension/README.md).
 
 ## Connect your YouTube account
 

@@ -18,7 +18,7 @@ This folder is the Edge (and Chrome) side panel for YT Playlist Quick Add. The p
 
 Accept the clipboard permission if Edge asks when you reload. Paste reads the clipboard inside the side panel. Edge does not show the page clipboard prompt there, so the button stays blocked until `clipboardRead` is granted. Dismissing that prompt leaves Paste blocked, and a later reload does not grant it. Close the side panel and open it again after the reload so it runs the new build.
 
-**Tab** beside **Paste** reads the current tab’s address. Edge asks for the `tabs` permission so the panel can see that address. The button fills Video link only when the tab is a YouTube video. Otherwise it leaves the field alone and says why.
+**Paste** in the side panel is a split control. The main click still pastes from the clipboard. The menu item **Current tab URL** fills Video link with the current tab’s address. Edge asks for the `tabs` permission so the panel can see that address. A non-YouTube tab URL uses the same warning as a pasted non-YouTube link. If the address cannot be read, the field stays as it is and the panel says so.
 
 The panel talks to `https://yt-quick-add.apps.grok.bot` and sends `quickadd_session` with those requests. Its host permission is only that site, so it cannot read cookies on localhost. The website itself still runs at `http://127.0.0.1:4317`.
 
