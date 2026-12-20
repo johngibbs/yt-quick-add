@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
-import { Check, ChevronDown, CircleHelp, ClipboardPaste, ExternalLink, Moon, RefreshCw, Search, Sun, User, X } from "lucide-react";
+import { AppWindow, Check, ChevronDown, CircleHelp, ClipboardPaste, ExternalLink, Moon, RefreshCw, Search, Sun, User, X } from "lucide-react";
 import { Menu } from "@base-ui/react/menu";
 import { Badge } from "@/components/ui/badge";
 import { Button, buttonVariants } from "@/components/ui/button";
@@ -16,6 +16,7 @@ import { SAMPLE_PLAYLIST_VIDEOS } from "@/lib/sample-playlists";
 import { indexPlaylistVideos, playlistsForVideo, replacePlaylistVideos, separateExistingPlaylists } from "@/lib/playlist-videos";
 import { safeChannelThumbnailUrl } from "@/lib/channel-thumbnail";
 import { parseVideoId, watchUrl } from "@/lib/video-id";
+import { TAB_URL_UNREADABLE, tabVideoLink } from "@/lib/tab-video-link";
 import { addButtonState } from "@/lib/add-button";
 import { cn } from "cn";
 
@@ -755,6 +756,25 @@ export function QuickAddApp({ client = webClient }: { client?: QuickAddClient } 
     await resolveVideo(text);
   }
 
+  async function fillFromCurrentTab() {
+    const read = clientRef.current.readCurrentTabUrl;
+    if (!read) return;
+    let tabUrl: string | null;
+    try {
+      tabUrl = await read();
+    } catch {
+      setVideoError(TAB_URL_UNREADABLE);
+      return;
+    }
+    const next = tabVideoLink(tabUrl);
+    if (!next.ok) {
+      setVideoError(next.reason);
+      return;
+    }
+    setUrlOverride(next.url);
+    await resolveVideo(next.url);
+  }
+
   async function resolveVideo(value: string) {
     const lookup = videoLookup.current + 1;
     videoLookup.current = lookup;
@@ -1324,6 +1344,18 @@ export function QuickAddApp({ client = webClient }: { client?: QuickAddClient } 
               <ClipboardPaste />
               Paste
             </Button>
+            {client.readCurrentTabUrl ? (
+              <Button
+                type="button"
+                variant="outline"
+                className="h-12 shrink-0 px-2.5"
+                aria-label="Use this tab's video"
+                onClick={() => void fillFromCurrentTab()}
+              >
+                <AppWindow />
+                Tab
+              </Button>
+            ) : null}
           </div>
           {videoLoading ? <p className="text-sm text-muted-foreground">Looking up that video…</p> : null}
           {videoError ? <p className="text-sm text-destructive">{videoError}</p> : null}

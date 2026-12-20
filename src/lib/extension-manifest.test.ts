@@ -15,6 +15,10 @@ test("the extension opens in the side panel", () => {
   assert.ok(manifest.permissions.includes("sidePanel"));
 });
 
+test("the side panel can read the current tab URL", () => {
+  assert.ok(manifest.permissions.includes("tabs"));
+});
+
 test("shipped extension can reach the published app and not localhost cookies", () => {
   assert.ok(manifest.permissions.includes("cookies"));
   assert.deepEqual(manifest.host_permissions, ["https://yt-quick-add.apps.grok.bot/*"]);
